@@ -1,0 +1,43 @@
+# cc-token-dashboard
+
+A local browser dashboard and terminal report for per-PR / per-session Claude Code token usage. Ships as a Claude Code plugin.
+
+## Install
+
+```bash
+/plugin marketplace add kmorgan-r/cc-token-dashboard
+/plugin install cc-token-dashboard
+```
+
+On macOS and Windows alike, installing the plugin registers the SessionEnd hook automatically — no `settings.json` edits. Upgrades go through `/plugin update`.
+
+## What it does
+
+- A **SessionEnd hook** appends one row per session to `~/.claude/session-log.csv` (`timestamp_utc, session_id, cwd, branch, pr_number, transcript_path`). `gh` is optional; when absent or a branch has no PR, `pr_number` is empty and grouping falls back to branch.
+- `/token-dashboard` launches a local HTTP server at `http://127.0.0.1:18765` rendering per-PR / per-branch / per-repo attribution from the CSV joined against transcript JSONLs. Every request re-parses both, so Refresh is always live.
+- `python scripts/report.py` prints the same data to the terminal (handy over SSH and in scripts).
+
+## Plan cost
+
+The dashboard's `$` column and pie-chart tooltips multiply each group's percentage share by a plan cost you set in the controls bar (`Plan $`). The value persists in your browser's `localStorage`, so a colleague on a different plan tier gets correct numbers with no install step. The server stays stateless and returns only token counts.
+
+## Offline
+
+Chart.js is vendored at `vendor/chart.umd.min.js` and served locally. The dashboard pulls nothing from a third party at runtime.
+
+## Data location
+
+`~/.claude/session-log.csv` is user data and lives outside the plugin directory so it survives plugin upgrades. **Uninstalling the plugin leaves the CSV behind** — delete it manually if you want it gone.
+
+## Requirements
+
+- Python 3 on PATH (`python3` on macOS, `python` or `py -3` on Windows). The launcher shim `hooks/run.sh` finds whichever exists and exits silently if none is found, so a missing Python never breaks your session.
+- `git` on PATH for repo attribution. `gh` is optional (only used to resolve PR numbers).
+
+## Development
+
+```bash
+python -m unittest discover -s tests -v   # run the ccusage tests
+python scripts/dashboard.py --no-open    # serve the dashboard
+python scripts/report.py --by pr         # terminal report
+```
