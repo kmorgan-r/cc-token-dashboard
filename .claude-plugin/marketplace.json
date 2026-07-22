@@ -1,0 +1,11 @@
+{
+  "name": "cc-token-dashboard",
+  "owner": { "name": "kmorgan-r" },
+  "plugins": [
+    {
+      "name": "cc-token-dashboard",
+      "source": "./",
+      "description": "Local dashboard and terminal reports for per-PR / per-session Claude Code token usage."
+    }
+  ]
+}

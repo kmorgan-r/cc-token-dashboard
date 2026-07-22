@@ -1,0 +1,4 @@
+{"type":"assistant","message":{"id":"msg_01","type":"message","role":"assistant","model":"claude-sonnet-5","content":[],"usage":{"input_tokens":100,"output_tokens":200,"cache_read_input_tokens":50,"cache_creation_input_tokens":10}}}
+{"type":"user","message":{"id":"msg_02","type":"message","role":"user","content":[]}}
+this line is not valid json
+{"type":"assistant","message":{"id":"msg_03","type":"message","role":"assistant","model":"claude-sonnet-5","content":[],"usage":{"input_tokens":300,"output_tokens":400,"cache_read_input_tokens":150,"cache_creation_input_tokens":20}}}
