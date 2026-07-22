@@ -1,0 +1,388 @@
+"""Local browser dashboard for per-PR / per-session Claude Code token usage.
+
+Usage:
+  python scripts/dashboard.py              # serves on http://127.0.0.1:18765 and opens browser
+  python scripts/dashboard.py --port 9000
+  python scripts/dashboard.py --no-open
+
+Data source: ~/.claude/session-log.csv (written by the SessionEnd hook) joined with
+transcript JSONLs via ccusage. Every request re-parses both, so Refresh is always live.
+Chart.js is vendored locally and served from /vendor/chart.js — no third-party requests.
+Plan cost is client-side (a number input persisted to localStorage); the server is stateless.
+"""
+import argparse
+import json
+import pathlib
+import sys
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import ccusage
+
+VENDOR_CHART_JS = pathlib.Path(__file__).resolve().parent.parent / "vendor" / "chart.umd.min.js"
+
+HTML = r"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Claude Code Token Dashboard</title>
+<script src="/vendor/chart.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { font: 14px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; margin: 0; background: #0d1117; color: #e6edf3; }
+  header { padding: 20px 24px; border-bottom: 1px solid #30363d; }
+  header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  header .sub { color: #7d8590; font-size: 13px; margin-top: 4px; }
+  header code { background: #161b22; padding: 1px 6px; border-radius: 4px; font-size: 12px; }
+  .controls { padding: 14px 24px; display: flex; gap: 12px; align-items: center; border-bottom: 1px solid #30363d; flex-wrap: wrap; }
+  .controls label { font-size: 13px; color: #7d8590; }
+  .controls select, .controls input { background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 6px 10px; font-size: 13px; font-family: inherit; }
+  .controls input[type=number] { width: 80px; }
+  .controls button { background: #238636; color: white; border: 0; border-radius: 6px; padding: 7px 14px; font-size: 13px; cursor: pointer; font-weight: 500; }
+  .controls button:hover { background: #2ea043; }
+  .controls button:disabled { opacity: 0.6; cursor: wait; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; padding: 20px 24px 8px; }
+  .stat { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 14px 16px; }
+  .stat .label { color: #7d8590; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+  .stat .value { font-size: 22px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .chart-wrap { padding: 8px 24px 8px; }
+  .chart-wrap .box { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; }
+  .chart-wrap canvas { max-height: 300px; }
+  section { padding: 12px 24px 24px; }
+  section h2 { font-size: 14px; font-weight: 600; color: #e6edf3; margin: 0 0 10px; text-transform: uppercase; letter-spacing: 0.05em; }
+  table { width: 100%; border-collapse: collapse; background: #161b22; border: 1px solid #30363d; border-radius: 8px; overflow: hidden; }
+  th { text-align: left; padding: 10px 12px; background: #0d1117; color: #7d8590; font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 1px solid #30363d; }
+  td { padding: 9px 12px; border-bottom: 1px solid #21262d; font-variant-numeric: tabular-nums; }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: #1c2128; }
+  td.num, th.num { text-align: right; }
+  .muted { color: #7d8590; }
+  code { font: 12px/1 'SF Mono', Consolas, monospace; color: #d2a8ff; }
+  .pill { display: inline-block; background: #1f6feb22; color: #58a6ff; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+  #status { margin-left: auto; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Claude Code Token Dashboard</h1>
+  <div class="sub">Per-PR / per-session attribution from <code>~/.claude/session-log.csv</code> &middot; refreshes re-parse transcripts live</div>
+</header>
+<div class="controls">
+  <label>Group by</label>
+  <select id="by">
+    <option value="pr">PR</option>
+    <option value="branch">Branch</option>
+    <option value="repo" selected>Repo</option>
+  </select>
+  <label>Billing period</label>
+  <select id="period">
+    <option value="">— all / custom —</option>
+  </select>
+  <label>Since</label>
+  <input id="since" type="date">
+  <label>Until</label>
+  <input id="until" type="date">
+  <label>Plan $</label>
+  <input id="planCost" type="number" min="0" step="1" value="200">
+  <button id="refresh">Refresh</button>
+  <span id="status" class="muted"></span>
+</div>
+<div class="stats" id="stats"></div>
+<div class="chart-wrap"><div class="box"><canvas id="chart"></canvas></div></div>
+<section>
+  <h2>Groups</h2>
+  <table id="groupsTable">
+    <thead><tr><th>Group</th><th class="num">Sessions</th><th class="num">Turns</th><th class="num">Input</th><th class="num">Output</th><th class="num">Cache Read</th><th class="num">Total</th><th class="num">%</th><th class="num">$</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+<section>
+  <h2>Top Sessions (by total tokens)</h2>
+  <table id="sessionsTable">
+    <thead><tr><th>Session</th><th>Directory</th><th>Repo</th><th>Branch</th><th>PR</th><th>Date (UTC)</th><th class="num">Turns</th><th class="num">Input</th><th class="num">Cache Read</th><th class="num">Total</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+
+<script>
+let chart;
+
+function fmtN(n) { return (n || 0).toLocaleString(); }
+function fmtTokens(n) {
+  n = n || 0;
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
+  return String(n);
+}
+function cwdName(p) {
+  if (!p) return '-';
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || p;
+}
+
+const planCostInput = document.getElementById('planCost');
+let PLAN_COST = parseFloat(localStorage.getItem('ccPlanCost'));
+if (!PLAN_COST || isNaN(PLAN_COST)) PLAN_COST = 200;
+planCostInput.value = PLAN_COST;
+planCostInput.addEventListener('change', () => {
+  const v = parseFloat(planCostInput.value);
+  PLAN_COST = isNaN(v) ? 0 : v;
+  localStorage.setItem('ccPlanCost', String(PLAN_COST));
+  load();
+});
+
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function iso(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
+
+// Billing cycle = 2nd of a month through the 1st of the next month.
+// Current (open-ended) period starts on the most recent 2nd <= today.
+function billingPeriods() {
+  const now = new Date();
+  let curStart = new Date(now.getFullYear(), now.getMonth(), 2);
+  if (now.getDate() < 2) curStart = new Date(now.getFullYear(), now.getMonth()-1, 2);
+  const out = [];
+  const curYear = now.getFullYear();
+  for (let i = 0; i < 12; i++) {
+    const s = new Date(curStart.getFullYear(), curStart.getMonth()-i, 2);
+    if (i === 0) {
+      out.push({since: iso(s), until: '', label: 'This month', range: `${MONTHS[s.getMonth()]} 2 – present`});
+    } else {
+      const prevStart = new Date(curStart.getFullYear(), curStart.getMonth()-(i-1), 2);
+      const e = new Date(prevStart.getFullYear(), prevStart.getMonth(), prevStart.getDate()-1);
+      const yr = (s.getFullYear() !== curYear) ? ` ${s.getFullYear()}` : '';
+      out.push({since: iso(s), until: iso(e), label: MONTHS[s.getMonth()] + yr,
+                range: `${MONTHS[s.getMonth()]} 2 – ${MONTHS[e.getMonth()]} ${e.getDate()}`});
+    }
+  }
+  return out;
+}
+
+function fillPeriods() {
+  const sel = document.getElementById('period');
+  const periods = billingPeriods();
+  periods.forEach(p => {
+    const o = document.createElement('option');
+    o.value = `${p.since}|${p.until}`;
+    o.textContent = p.label;
+    o.title = p.range;
+    sel.appendChild(o);
+  });
+  // Default to "This month" (the first billing period) and sync since/until.
+  const def = periods[0];
+  if (def) {
+    sel.value = `${def.since}|${def.until}`;
+    document.getElementById('since').value = def.since;
+    document.getElementById('until').value = def.until;
+  }
+}
+
+async function load() {
+  const by = document.getElementById('by').value;
+  const since = document.getElementById('since').value;
+  const until = document.getElementById('until').value;
+  const status = document.getElementById('status');
+  const btn = document.getElementById('refresh');
+  btn.disabled = true;
+  status.textContent = 'Loading...';
+  const params = new URLSearchParams({ by });
+  if (since) params.set('since', since);
+  if (until) params.set('until', until);
+  let d;
+  try {
+    const r = await fetch('/api/report?' + params.toString());
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({}));
+      throw new Error(err.error || ('HTTP ' + r.status));
+    }
+    d = await r.json();
+  } catch (e) {
+    status.textContent = 'Error: ' + e.message;
+    btn.disabled = false;
+    return;
+  }
+  const rangeLabel = (d.since || d.until)
+    ? `${d.since || 'start'} → ${d.until || 'now'}`
+    : 'all time';
+  status.textContent = `${d.sessions.length} sessions, ${d.groups.length} groups · ${rangeLabel} · ${new Date().toLocaleTimeString()}`;
+  btn.disabled = false;
+
+  const total = d.totals;
+  document.getElementById('stats').innerHTML = `
+    <div class="stat"><div class="label">Total tokens</div><div class="value">${fmtTokens(total.total)}</div></div>
+    <div class="stat"><div class="label">Input</div><div class="value">${fmtTokens(total.input)}</div></div>
+    <div class="stat"><div class="label">Output</div><div class="value">${fmtTokens(total.output)}</div></div>
+    <div class="stat"><div class="label">Cache reads</div><div class="value">${fmtTokens(total.cache_read)}</div></div>
+    <div class="stat"><div class="label">Sessions</div><div class="value">${fmtN(d.sessions.length)}</div></div>
+    <div class="stat"><div class="label">Turns</div><div class="value">${fmtN(total.turns)}</div></div>
+  `;
+
+  const grand = d.totals.total || 0;
+  const top = d.groups.slice(0, 10);
+  const topSum = top.reduce((a, g) => a + g.total, 0);
+  const other = Math.max(0, grand - topSum);
+  const pieData = top.map(g => g.total);
+  const pieLabels = top.map(g => g.key.length > 40 ? g.key.slice(0, 38) + '...' : g.key);
+  if (other > 0 && top.length > 0) { pieData.push(other); pieLabels.push('Other'); }
+  const PIE_COLORS = ['#58a6ff','#f78166','#3fb950','#d2a8ff','#ffa657','#f778ba','#79c0ff','#7ee787','#ff9e64','#a371f7','#484f58'];
+  const pctOf = v => grand > 0 ? (v / grand) * 100 : 0;
+  const dollarOf = v => (pctOf(v) / 100 * PLAN_COST);
+  const fmtMoney = n => '$' + (n || 0).toFixed(2);
+
+  if (chart) chart.destroy();
+  chart = new Chart(document.getElementById('chart'), {
+    type: 'pie',
+    data: {
+      labels: pieLabels,
+      datasets: [{
+        label: 'Token share',
+        data: pieData,
+        backgroundColor: pieLabels.map((_, i) => PIE_COLORS[i % PIE_COLORS.length]),
+        borderColor: '#0d1117',
+        borderWidth: 2
+      }]
+    },
+    options: {
+      responsive: true,
+      plugins: {
+        legend: { position: 'right', labels: { color: '#e6edf3', boxWidth: 14, font: { size: 11 } } },
+        title: { display: true, text: `Top ${top.length} by token share — grouped by ${d.by} (of $${PLAN_COST})`, color: '#e6edf3' },
+        tooltip: { callbacks: {
+          label: c => {
+            const v = c.parsed;
+            const p = pctOf(v).toFixed(1);
+            return ` ${fmtTokens(v)} tokens · ${p}% · ${fmtMoney(dollarOf(v))}`;
+          }
+        } }
+      }
+    }
+  });
+
+  document.querySelector('#groupsTable tbody').innerHTML = d.groups.map(g => `
+    <tr>
+      <td>${g.key}</td>
+      <td class="num">${fmtN(g.n_sessions)}</td>
+      <td class="num">${fmtN(g.turns)}</td>
+      <td class="num">${fmtTokens(g.input)}</td>
+      <td class="num">${fmtTokens(g.output)}</td>
+      <td class="num">${fmtTokens(g.cache_read)}</td>
+      <td class="num"><b>${fmtTokens(g.total)}</b></td>
+      <td class="num">${pctOf(g.total).toFixed(1)}%</td>
+      <td class="num">${fmtMoney(dollarOf(g.total))}</td>
+    </tr>
+  `).join('');
+
+  const top50 = [...d.sessions].sort((a, b) => b.total - a.total).slice(0, 50);
+  document.querySelector('#sessionsTable tbody').innerHTML = top50.map(s => `
+    <tr>
+      <td><code>${s.session_id.slice(0, 8)}</code></td>
+      <td title="${s.cwd || ''}">${cwdName(s.cwd)}</td>
+      <td>${s.repo ? '<a href="https://github.com/' + s.repo + '" target="_blank">' + s.repo + '</a>' : '<span class="muted">-</span>'}</td>
+      <td>${s.branch || '-'}</td>
+      <td>${s.pr_number ? '<span class="pill">#' + s.pr_number + '</span>' : '<span class="muted">-</span>'}</td>
+      <td class="muted">${(s.timestamp_utc || '').slice(0, 10)}</td>
+      <td class="num">${fmtN(s.turns)}</td>
+      <td class="num">${fmtTokens(s.input)}</td>
+      <td class="num">${fmtTokens(s.cache_read)}</td>
+      <td class="num"><b>${fmtTokens(s.total)}</b></td>
+    </tr>
+  `).join('');
+}
+
+document.getElementById('refresh').addEventListener('click', load);
+document.getElementById('by').addEventListener('change', load);
+document.getElementById('since').addEventListener('change', () => { document.getElementById('period').value = ''; load(); });
+document.getElementById('until').addEventListener('change', () => { document.getElementById('period').value = ''; load(); });
+document.getElementById('period').addEventListener('change', () => {
+  const v = document.getElementById('period').value;
+  if (!v) { load(); return; }
+  const [s, u] = v.split('|');
+  document.getElementById('since').value = s;
+  document.getElementById('until').value = u;
+  load();
+});
+fillPeriods();
+load();
+</script>
+</body>
+</html>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/":
+            body = HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif parsed.path == "/vendor/chart.js":
+            try:
+                body = VENDOR_CHART_JS.read_bytes()
+            except Exception:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Cache-Control", "max-age=86400")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif parsed.path == "/api/report":
+            q = parse_qs(parsed.query)
+            by = q.get("by", ["pr"])[0]
+            if by not in ("pr", "branch", "repo"):
+                by = "pr"
+            since = q.get("since", [None])[0] or None
+            until = q.get("until", [None])[0] or None
+            try:
+                data = ccusage.build_report(by=by, since=since, until=until)
+                body = json.dumps(data).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except Exception as e:
+                err = json.dumps({"error": str(e)}).encode("utf-8")
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(err)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def log_message(self, format, *args):
+        pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Local Claude Code token-usage dashboard.")
+    ap.add_argument("--port", type=int, default=18765)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--no-open", action="store_true")
+    args = ap.parse_args()
+
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    url = f"http://{args.host}:{args.port}"
+    print(f"Token dashboard: {url}   (Ctrl+C to stop)")
+    if not args.no_open:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopped.")
+
+
+if __name__ == "__main__":
+    main()
