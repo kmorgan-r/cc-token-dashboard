@@ -1,0 +1,4 @@
+timestamp_utc,session_id,cwd,branch,pr_number,transcript_path
+2026-04-10T12:00:00Z,ses-aaa,/home/u/proj-a,main,,@sample.jsonl@
+2026-04-15T12:00:00Z,ses-bbb,/home/u/proj-b,feature,42,@sample.jsonl@
+2026-04-20T12:00:00Z,ses-aaa,/home/u/proj-a,main,,@sample.jsonl@
