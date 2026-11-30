@@ -26,8 +26,9 @@ def sum_transcript(path):
     cache_create, turns, total) or None when the file is missing/unreadable.
     Malformed JSONL lines are skipped individually."""
     tin = tout = tcr = tcc = turns = 0
+    seen = set()
     p = pathlib.Path(path)
-    if not p.exists():
+    if not path or not p.exists():
         return None
     try:
         with p.open("r", encoding="utf-8") as f:
@@ -40,6 +41,12 @@ def sum_transcript(path):
                 u = msg.get("usage") if msg else None
                 if not u:
                     continue
+                # One API response is written as one line per content block, each repeating its usage.
+                key = (msg.get("id"), d.get("requestId"))
+                if key != (None, None):
+                    if key in seen:
+                        continue
+                    seen.add(key)
                 tin += u.get("input_tokens", 0)
                 tout += u.get("output_tokens", 0)
                 tcr += u.get("cache_read_input_tokens", 0)

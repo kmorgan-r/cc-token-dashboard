@@ -17,6 +17,26 @@ On macOS and Windows alike, installing the plugin registers the SessionEnd hook 
 - `/token-dashboard` launches a local HTTP server at `http://127.0.0.1:18765` rendering per-PR / per-branch / per-repo attribution from the CSV joined against transcript JSONLs. Every request re-parses both, so Refresh is always live.
 - `python scripts/report.py` prints the same data to the terminal (handy over SSH and in scripts).
 
+## Cloud sessions (Claude Code on the web)
+
+Cloud containers are deleted after each session, so the local CSV and transcripts vanish with them. A **Stop hook** (`hooks/push_usage.py`) uploads each session's running totals to a Supabase table after every turn. It is a no-op unless both variables are set:
+
+- `CC_USAGE_SUPABASE_URL` — e.g. `https://<project-ref>.supabase.co`
+- `CC_USAGE_SUPABASE_KEY` — the project's **publishable** key (`sb_publishable_...`)
+
+Setup:
+
+1. Run `supabase/cc_token_usage.sql` once in the project's SQL editor. It creates the `cc_token_usage` table and a `cc_usage_by_repo` view. The publishable key may only insert rows; it cannot read or change them.
+2. In the cloud environment's settings, add the two variables above.
+3. Add to the environment's setup script so every cloud session installs the plugin:
+
+   ```bash
+   claude plugin marketplace add kmorgan-r/cc-token-dashboard || true
+   claude plugin install cc-token-dashboard@cc-token-dashboard || true
+   ```
+
+View per-repo totals in the Supabase table editor (`cc_usage_by_repo`) or the SQL editor. Rows are tagged `source = 'cloud'` or `'local'`, so setting the same two variables on your own machine tracks local sessions in the same table. PR numbers are not recorded for cloud rows.
+
 ## Plan cost
 
 The dashboard's `$` column and pie-chart tooltips multiply each group's percentage share by a plan cost you set in the controls bar (`Plan $`). The value persists in your browser's `localStorage`, so a colleague on a different plan tier gets correct numbers with no install step. The server stays stateless and returns only token counts.
