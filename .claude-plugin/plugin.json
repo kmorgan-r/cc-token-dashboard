@@ -1,7 +1,7 @@
 {
   "name": "cc-token-dashboard",
   "description": "Local dashboard and terminal reports for per-PR / per-session Claude Code token usage.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": { "name": "kmorgan-r" },
   "homepage": "https://github.com/kmorgan-r/cc-token-dashboard",
   "repository": "https://github.com/kmorgan-r/cc-token-dashboard",

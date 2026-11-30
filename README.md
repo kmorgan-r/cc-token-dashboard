@@ -14,7 +14,8 @@ On macOS and Windows alike, installing the plugin registers the SessionEnd hook 
 ## What it does
 
 - A **SessionEnd hook** appends one row per session to `~/.claude/session-log.csv` (`timestamp_utc, session_id, cwd, branch, pr_number, transcript_path`). `gh` is optional; when absent or a branch has no PR, `pr_number` is empty and grouping falls back to branch.
-- `/token-dashboard` launches a local HTTP server at `http://127.0.0.1:18765` rendering per-PR / per-branch / per-repo attribution from the CSV joined against transcript JSONLs. Every request re-parses both, so Refresh is always live.
+- `/token-dashboard` launches a local HTTP server at `http://127.0.0.1:18765` rendering per-PR / per-branch / per-repo attribution. It reads every transcript under `~/.claude/projects` directly (subagents included), so running sessions and sessions from before the plugin was installed show up too; the CSV adds PR numbers for ended sessions. Cloud sessions are merged in from Supabase when configured (see below). Every request re-reads all sources, so Refresh is always live.
+- `/token-statusline` adds `repo · branch · session tokens · today's tokens` to the terminal status line (see below).
 - `python scripts/report.py` prints the same data to the terminal (handy over SSH and in scripts).
 
 ## Cloud sessions (Claude Code on the web)
@@ -26,7 +27,7 @@ Cloud containers are deleted after each session, so the local CSV and transcript
 
 Setup:
 
-1. Run `supabase/cc_token_usage.sql` once in the project's SQL editor. It creates the `cc_token_usage` table and a `cc_usage_by_repo` view. The publishable key may only insert rows; it cannot read or change them.
+1. Run `supabase/cc_token_usage.sql` in the project's SQL editor. It creates the `cc_token_usage` table and the `cc_usage_sessions` and `cc_usage_by_repo` views. The publishable key may only insert rows; it cannot read or change them. The file is safe to re-run: **run it again after each plugin upgrade, before cloud sessions pick up the new version**, or uploads with new columns are rejected.
 2. In the cloud environment's settings, add the two variables above.
 3. Add to the environment's setup script so every cloud session installs the plugin:
 
@@ -35,7 +36,26 @@ Setup:
    claude plugin install cc-token-dashboard@cc-token-dashboard || true
    ```
 
-View per-repo totals in the Supabase table editor (`cc_usage_by_repo`) or the SQL editor. Rows are tagged `source = 'cloud'` or `'local'`, so setting the same two variables on your own machine tracks local sessions in the same table. PR numbers are not recorded for cloud rows.
+Rows are tagged `source = 'cloud'` or `'local'`, so setting the same two variables on your own machine tracks local sessions in the same table. PR numbers come from the GitHub REST API (`gh api`), which works in cloud sessions.
+
+### See cloud sessions in the local dashboard
+
+Set these on **your own machine only** — never in a cloud environment, because the secret key bypasses row-level security:
+
+- `CC_USAGE_SUPABASE_URL` — as above
+- `CC_USAGE_SUPABASE_SECRET_KEY` — the project's secret key (`sb_secret_...`)
+
+`/token-dashboard` and `scripts/report.py` then merge the latest row of every cloud session (the `cc_usage_sessions` view) with your local transcripts; the Source column says which is which. If Supabase is unreachable, local data still shows with a warning. You can also browse `cc_usage_by_repo` in the Supabase table editor.
+
+## Status line
+
+Run `/token-statusline` once. It points `statusLine` in `~/.claude/settings.json` at `scripts/statusline.py`, which prints e.g.
+
+```
+kmorgan-r/cc-token-dashboard · main · session 412.0k · today 3.1M
+```
+
+"today" counts sessions in the same project folder active since local midnight. Plugins cannot register a status line themselves and the plugin's path includes its version, so **re-run `/token-statusline` after each upgrade**. It will not replace a different status line you already have unless you confirm. The status line is a terminal feature; Claude Code's docs do not say the web or mobile apps show it.
 
 ## Plan cost
 
@@ -43,7 +63,7 @@ The dashboard's `$` column and pie-chart tooltips multiply each group's percenta
 
 ## Offline
 
-Chart.js is vendored at `vendor/chart.umd.min.js` and served locally. The dashboard pulls nothing from a third party at runtime.
+Chart.js is vendored at `vendor/chart.umd.min.js` and served locally. The browser loads nothing from a third party at runtime; the dashboard server contacts Supabase only when `CC_USAGE_SUPABASE_SECRET_KEY` is set.
 
 ## Data location
 

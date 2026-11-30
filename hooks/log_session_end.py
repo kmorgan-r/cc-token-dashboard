@@ -13,6 +13,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import urllib.parse
 
 LOG_PATH = pathlib.Path.home() / ".claude" / "session-log.csv"
 HEADER = ["timestamp_utc", "session_id", "cwd", "branch", "pr_number", "transcript_path"]
@@ -35,11 +36,15 @@ def git(args, cwd):
 
 
 def gh_pr_for_branch(branch, cwd):
+    """Newest PR (any state) whose head is `branch` in the cwd's GitHub repo, or ''.
+    Uses the REST API: `gh pr` needs GraphQL, which Claude Code on the web refuses."""
     if not branch or branch == "-":
         return ""
+    head = urllib.parse.quote(branch, safe="/")
     try:
         out = subprocess.run(
-            ["gh", "pr", "view", branch, "--json", "number", "-q", ".number"],
+            ["gh", "api", f"repos/{{owner}}/{{repo}}/pulls?head={{owner}}:{head}&state=all",
+             "--jq", ".[0].number // empty"],
             cwd=cwd,
             capture_output=True,
             text=True,

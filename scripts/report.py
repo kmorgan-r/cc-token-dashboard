@@ -23,9 +23,11 @@ def main():
     args = ap.parse_args()
 
     report = ccusage.build_report(by=args.by, since=args.since, until=args.until)
+    if report["cloud_error"]:
+        print(f"warning: {report['cloud_error']}", file=sys.stderr)
     enriched = report["sessions"]
     if not enriched:
-        print("No sessions logged yet. Run some work and the hook will populate the log.")
+        print("No sessions found yet. Run some Claude Code work first.")
         return
 
     if args.by == "session":

@@ -5,8 +5,9 @@ Usage:
   python scripts/dashboard.py --port 9000
   python scripts/dashboard.py --no-open
 
-Data source: ~/.claude/session-log.csv (written by the SessionEnd hook) joined with
-transcript JSONLs via ccusage. Every request re-parses both, so Refresh is always live.
+Data sources (merged by ccusage.build_report): transcripts under ~/.claude/projects (live,
+including running sessions), ~/.claude/session-log.csv (PR numbers) and, when configured,
+Supabase (cloud sessions). Every request re-reads all of them, so Refresh is always live.
 Chart.js is vendored locally and served from /vendor/chart.js — no third-party requests.
 Plan cost is client-side (a number input persisted to localStorage); the server is stateless.
 """
@@ -67,7 +68,7 @@ HTML = r"""<!DOCTYPE html>
 <body>
 <header>
   <h1>Claude Code Token Dashboard</h1>
-  <div class="sub">Per-PR / per-session attribution from <code>~/.claude/session-log.csv</code> &middot; refreshes re-parse transcripts live</div>
+  <div class="sub">Per-PR / per-session attribution from transcripts in <code>~/.claude/projects</code>, PR numbers from <code>~/.claude/session-log.csv</code>, cloud sessions from Supabase &middot; refreshes re-parse live</div>
 </header>
 <div class="controls">
   <label>Group by</label>
@@ -101,7 +102,7 @@ HTML = r"""<!DOCTYPE html>
 <section>
   <h2>Top Sessions (by total tokens)</h2>
   <table id="sessionsTable">
-    <thead><tr><th>Session</th><th>Directory</th><th>Repo</th><th>Branch</th><th>PR</th><th>Date (UTC)</th><th class="num">Turns</th><th class="num">Input</th><th class="num">Cache Read</th><th class="num">Total</th></tr></thead>
+    <thead><tr><th>Session</th><th>Source</th><th>Directory</th><th>Repo</th><th>Branch</th><th>PR</th><th>Date (UTC)</th><th class="num">Turns</th><th class="num">Input</th><th class="num">Cache Read</th><th class="num">Total</th></tr></thead>
     <tbody></tbody>
   </table>
 </section>
@@ -109,6 +110,10 @@ HTML = r"""<!DOCTYPE html>
 <script>
 let chart;
 
+// Cloud rows come from Supabase, where anyone holding the publishable key can insert: escape everything.
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 function fmtN(n) { return (n || 0).toLocaleString(); }
 function fmtTokens(n) {
   n = n || 0;
@@ -206,7 +211,8 @@ async function load() {
   const rangeLabel = (d.since || d.until)
     ? `${d.since || 'start'} → ${d.until || 'now'}`
     : 'all time';
-  status.textContent = `${d.sessions.length} sessions, ${d.groups.length} groups · ${rangeLabel} · ${new Date().toLocaleTimeString()}`;
+  status.textContent = `${d.sessions.length} sessions, ${d.groups.length} groups · ${rangeLabel} · ${new Date().toLocaleTimeString()}`
+    + (d.cloud_error ? ` · ⚠ ${d.cloud_error}` : '');
   btn.disabled = false;
 
   const total = d.totals;
@@ -262,7 +268,7 @@ async function load() {
 
   document.querySelector('#groupsTable tbody').innerHTML = d.groups.map(g => `
     <tr>
-      <td>${g.key}</td>
+      <td>${esc(g.key)}</td>
       <td class="num">${fmtN(g.n_sessions)}</td>
       <td class="num">${fmtN(g.turns)}</td>
       <td class="num">${fmtTokens(g.input)}</td>
@@ -277,12 +283,13 @@ async function load() {
   const top50 = [...d.sessions].sort((a, b) => b.total - a.total).slice(0, 50);
   document.querySelector('#sessionsTable tbody').innerHTML = top50.map(s => `
     <tr>
-      <td><code>${s.session_id.slice(0, 8)}</code></td>
-      <td title="${s.cwd || ''}">${cwdName(s.cwd)}</td>
-      <td>${s.repo ? '<a href="https://github.com/' + s.repo + '" target="_blank">' + s.repo + '</a>' : '<span class="muted">-</span>'}</td>
-      <td>${s.branch || '-'}</td>
-      <td>${s.pr_number ? '<span class="pill">#' + s.pr_number + '</span>' : '<span class="muted">-</span>'}</td>
-      <td class="muted">${(s.timestamp_utc || '').slice(0, 10)}</td>
+      <td><code>${esc(s.session_id.slice(0, 8))}</code></td>
+      <td>${esc(s.source)}</td>
+      <td title="${esc(s.cwd)}">${esc(cwdName(s.cwd))}</td>
+      <td>${s.repo ? '<a href="https://github.com/' + esc(s.repo) + '" target="_blank" rel="noopener">' + esc(s.repo) + '</a>' : '<span class="muted">-</span>'}</td>
+      <td>${esc(s.branch || '-')}</td>
+      <td>${s.pr_number ? '<span class="pill">#' + esc(s.pr_number) + '</span>' : '<span class="muted">-</span>'}</td>
+      <td class="muted">${esc((s.timestamp_utc || '').slice(0, 10))}</td>
       <td class="num">${fmtN(s.turns)}</td>
       <td class="num">${fmtTokens(s.input)}</td>
       <td class="num">${fmtTokens(s.cache_read)}</td>

@@ -14,22 +14,24 @@ import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts"))
 import ccusage
-from log_session_end import git
+from log_session_end import gh_pr_for_branch, git
 
 
 def build_row(payload):
     """Return the row to upload, or None when there is nothing to report."""
     session_id = payload.get("session_id", "")
-    usage = ccusage.sum_transcript(payload.get("transcript_path", ""))
+    usage = ccusage.session_usage(payload.get("transcript_path", ""))
     if not session_id or not usage:
         return None
     cwd = payload.get("cwd") or os.getcwd()
+    branch = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd)
     return {
         "session_id": session_id,
         "source": "cloud" if os.environ.get("CLAUDE_CODE_REMOTE") else "local",
         "cwd": cwd,
         "repo": ccusage.repo_from_cwd(cwd),
-        "branch": git(["rev-parse", "--abbrev-ref", "HEAD"], cwd),
+        "branch": branch,
+        "pr_number": gh_pr_for_branch(branch, cwd),
         **usage,
     }
 

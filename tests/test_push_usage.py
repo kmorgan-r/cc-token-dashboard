@@ -30,6 +30,7 @@ class BuildRowTests(unittest.TestCase):
         self.assertEqual(row["source"], "cloud")
         self.assertEqual(row["repo"], "alice/proj-a")
         self.assertEqual(row["branch"], "")  # tmp dir is not a git repo
+        self.assertEqual(row["pr_number"], "")  # no branch, so no gh lookup
         self.assertEqual(row["total"], 1230)
         self.assertEqual(row["turns"], 2)
 
