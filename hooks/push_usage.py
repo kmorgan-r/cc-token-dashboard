@@ -1,0 +1,59 @@
+"""Stop hook: upload this session's running token totals to Supabase so sessions in
+ephemeral containers (Claude Code on the web) are tracked after the container is gone.
+
+No-op unless CC_USAGE_SUPABASE_URL and CC_USAGE_SUPABASE_KEY (a publishable key) are
+set. Appends one row per turn with the session's cumulative totals; readers keep the
+latest row per session_id, like load_sessions does for the CSV. Never raises — this is
+observability tooling that must not disrupt a session.
+"""
+import json
+import os
+import pathlib
+import sys
+import urllib.request
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts"))
+import ccusage
+from log_session_end import git
+
+
+def build_row(payload):
+    """Return the row to upload, or None when there is nothing to report."""
+    session_id = payload.get("session_id", "")
+    usage = ccusage.sum_transcript(payload.get("transcript_path", ""))
+    if not session_id or not usage:
+        return None
+    cwd = payload.get("cwd") or os.getcwd()
+    return {
+        "session_id": session_id,
+        "source": "cloud" if os.environ.get("CLAUDE_CODE_REMOTE") else "local",
+        "cwd": cwd,
+        "repo": ccusage.repo_from_cwd(cwd),
+        "branch": git(["rev-parse", "--abbrev-ref", "HEAD"], cwd),
+        **usage,
+    }
+
+
+def main():
+    url = os.environ.get("CC_USAGE_SUPABASE_URL", "").rstrip("/")
+    key = os.environ.get("CC_USAGE_SUPABASE_KEY", "")
+    if not (url and key):
+        return
+    try:
+        row = build_row(json.load(sys.stdin))
+        if row is None:
+            return
+        req = urllib.request.Request(
+            f"{url}/rest/v1/cc_token_usage",
+            data=json.dumps(row).encode("utf-8"),
+            method="POST",
+            headers={"apikey": key, "Content-Type": "application/json",
+                     "Prefer": "return=minimal"},
+        )
+        urllib.request.urlopen(req, timeout=5).close()
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    main()
