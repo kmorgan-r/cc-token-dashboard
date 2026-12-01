@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import sys
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts"))
@@ -40,6 +41,17 @@ def build_row(payload):
     }
 
 
+def post(url, key, row):
+    req = urllib.request.Request(
+        f"{url}/rest/v1/cc_token_usage",
+        data=json.dumps(row).encode("utf-8"),
+        method="POST",
+        headers={"apikey": key, "Content-Type": "application/json",
+                 "Prefer": "return=minimal"},
+    )
+    urllib.request.urlopen(req, timeout=5).close()
+
+
 def main():
     url = os.environ.get("CC_USAGE_SUPABASE_URL", "").rstrip("/")
     key = os.environ.get("CC_USAGE_SUPABASE_KEY", "")
@@ -49,14 +61,14 @@ def main():
         row = build_row(json.load(sys.stdin))
         if row is None:
             return
-        req = urllib.request.Request(
-            f"{url}/rest/v1/cc_token_usage",
-            data=json.dumps(row).encode("utf-8"),
-            method="POST",
-            headers={"apikey": key, "Content-Type": "application/json",
-                     "Prefer": "return=minimal"},
-        )
-        urllib.request.urlopen(req, timeout=5).close()
+        try:
+            post(url, key, row)
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise
+            # Table not migrated yet (no remote_session_id column): still keep the token row.
+            row.pop("remote_session_id", None)
+            post(url, key, row)
     except Exception:
         pass
 

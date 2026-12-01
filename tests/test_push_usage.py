@@ -1,9 +1,12 @@
-"""Tests for hooks/push_usage.build_row. No network: main() is not called."""
+"""Tests for hooks/push_usage. No network: urlopen is mocked."""
+import io
+import json
 import os
 import pathlib
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -55,6 +58,37 @@ class BuildRowTests(unittest.TestCase):
         self.assertIsNone(push_usage.build_row({"transcript_path": SAMPLE}))
         self.assertIsNone(push_usage.build_row({"session_id": "s", "transcript_path": ""}))
         self.assertIsNone(push_usage.build_row({"session_id": "s", "transcript_path": "/no/such"}))
+
+
+class MainTests(unittest.TestCase):
+    def post(self, *errors):
+        """Run main() with urlopen raising `errors` in turn; returns the posted rows."""
+        rows, queue = [], list(errors)
+
+        def fake(req, timeout=None):
+            rows.append(json.loads(req.data))
+            if queue:
+                raise queue.pop(0)
+            return mock.MagicMock()
+        env = {"CC_USAGE_SUPABASE_URL": "https://x.supabase.co", "CC_USAGE_SUPABASE_KEY": "k"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("sys.stdin", io.StringIO("{}")), \
+                mock.patch.object(push_usage, "build_row", lambda p: {"session_id": "s", "remote_session_id": "session_1"}), \
+                mock.patch("urllib.request.urlopen", fake):
+            push_usage.main()
+        return rows
+
+    def http(self, code):
+        return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b""))
+
+    def test_400_retries_without_remote_session_id(self):
+        rows = self.post(self.http(400))
+        self.assertEqual(rows, [{"session_id": "s", "remote_session_id": "session_1"}, {"session_id": "s"}])
+
+    def test_other_errors_not_retried(self):
+        for err in (self.http(401), self.http(500), urllib.error.URLError("down")):
+            self.assertEqual(len(self.post(err)), 1)
+        self.assertEqual(len(self.post()), 1)
+        self.assertEqual(len(self.post(self.http(400), self.http(400))), 2)  # second 400 swallowed
 
 
 if __name__ == "__main__":
