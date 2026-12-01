@@ -94,17 +94,26 @@ def lines(ev):
             yield "%s%s   -> %s: %s" % (ts, sub, "ERROR" if err else "ok", cut(c, 400 if err else 220))
 
 
+def session_id(evs):
+    """CLI uuid from assistant/result events; web-UI user events carry the remote id."""
+    ids = [(k, body_of(e, k).get("session_id")) for e in evs for k in [kind_of(e)] if k]
+    for k, v in ids:
+        if k != "user" and v:
+            return v
+    return next((v for _, v in ids if v and not v.startswith("session_")), None)
+
+
 def stats(evs):
     s = {"session_id": None, "events": len(evs), "parsed": 0, "user_turns": 0,
          "peer_turns": 0, "tool_calls": 0, "tool_errors": 0, "cost_usd": None,
          "last_event_at": evs[-1].get("created_at") if evs else None}
+    s["session_id"] = session_id(evs)
     for e in evs:
         kind = kind_of(e)
         if not kind:
             continue
         s["parsed"] += 1
         body = body_of(e, kind)
-        s["session_id"] = s["session_id"] or body.get("session_id")
         bl = blocks(body.get("message") or {})
         s["tool_calls"] += sum(b.get("type") == "tool_use" for b in bl)
         s["tool_errors"] += sum(b.get("type") == "tool_result" and bool(b.get("is_error")) for b in bl)
@@ -127,7 +136,7 @@ def main(argv):
     pages = [load(p) for p in paths]
     if mode == "meta":
         for p, d in zip(paths, pages):
-            sid = next((body_of(e, kind_of(e)).get("session_id") for e in d["data"] if kind_of(e)), None)
+            sid = session_id(d["data"])
             print(json.dumps({"file": p, "session": sid, "events": len(d["data"]),
                               "has_more": d.get("has_more"), "first_id": d.get("first_id")}))
         return 0
