@@ -85,6 +85,12 @@ class Validate(unittest.TestCase):
             "finding extra key": dict(VALID, findings=[dict(F, extra="x")]),
             "bad key shape": dict(VALID, findings=[dict(F, pattern_key="env_setup:alice/app")]),
             "negative cost": dict(VALID, cost_usd=-1),
+            "newline remote id": dict(VALID, remote_session_id="session_A1\n"),
+            "long remote id": dict(VALID, remote_session_id="session_" + "a" * 60),
+            "key normalizes to secret": dict(VALID, findings=[dict(F, fix_target="env_setup", pattern_key="env_setup:alice/app:SB_SECRET_abcdef")]),
+            "key normalizes to sk": dict(VALID, findings=[dict(F, pattern_key="env_setup:alice/app:sk-#abcdefghijklmnop")]),
+            "infinite cost": dict(VALID, cost_usd=float("inf")),
+            "nan cost": dict(VALID, cost_usd=float("nan")),
             "non-bool coverage": dict(VALID, coverage_complete=1),
         }
         for name, row in bad.items():
@@ -101,10 +107,20 @@ class Validate(unittest.TestCase):
                         "one evidence": dict(PROP, evidence=["session_a"]),
                         "bad status": dict(PROP, status="applied"),
                         "bad attempt": dict(PROP, attempt=3),
+                        "float attempt": dict(PROP, attempt=1.0),
+                        "dup evidence": dict(PROP, evidence=["session_a", "session_a"]),
+                        "newline evidence": dict(PROP, evidence=["session_a", "session_b\n"]),
+                        "long evidence id": dict(PROP, evidence=["session_a", "session_" + "b" * 60]),
+                        "too much evidence": dict(PROP, evidence=["session_%d" % i for i in range(51)]),
+                        "key normalizes to secret": dict(PROP, pattern_key="env_setup:alice/app:SB_SECRET_abcdef"),
                         "secret": dict(PROP, proposed_change="AKIA" + "A" * 16),
                         "bad pr url": dict(PROP, pr_url="http://evil.example")}.items():
             with self.assertRaises(ValueError, msg=name):
                 store.validate_proposal(p)
+
+    def test_proposal_evidence_deduped(self):
+        out = store.validate_proposal(dict(PROP, evidence=["session_a", "session_b", "session_a"]))
+        self.assertEqual(out["evidence"], ["session_a", "session_b"])
 
     def test_patch_allows_only_status_fields(self):
         store.validate_patch({"status": "applied", "applied_at": "2026-11-20T10:00:00Z"})
@@ -140,6 +156,11 @@ class Cli(unittest.TestCase):
         rc, out, _, reqs = run(["check", tmpfile(VALID)], env={})
         self.assertEqual((rc, out.strip(), reqs), (0, "ok", []))
         self.assertEqual(run(["check", tmpfile("{not json")], env={})[0], 1)
+
+    def test_request_body_rejects_nan(self):
+        with mock.patch.dict(os.environ, ENV, clear=True):
+            with self.assertRaises(ValueError):
+                store.request("POST", "t", {"x": float("inf")})
 
     def test_http_error(self):
         import urllib.error

@@ -4,6 +4,7 @@ Trust boundary: grader output derives from untrusted transcripts, so every row i
 validated here before any network call. CLI: python3 -I quality/store.py <cmd> ...
 """
 import json
+import math
 import os
 import re
 import sys
@@ -85,7 +86,7 @@ def _keys(d, required, optional, field):
 
 
 def _remote_id(v, field):
-    if not isinstance(v, str) or not _RID.match(v):
+    if not isinstance(v, str) or len(v) > 64 or not _RID.fullmatch(v):
         raise ValueError("%s: need session_<alnum>" % field)
     return v
 
@@ -122,7 +123,7 @@ def validate_grade(row, now=None):
     for k in ("user_turns", "tool_calls", "tool_errors"):
         out[k] = _int(row[k], k)
     c = row["cost_usd"]
-    if c is not None and (isinstance(c, bool) or not isinstance(c, (int, float)) or c < 0 or c != c):
+    if c is not None and (isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) or c < 0):
         raise ValueError("cost_usd: need number >= 0 or null")
     out["cost_usd"] = c
     if not isinstance(row["coverage_complete"], bool):
@@ -136,6 +137,7 @@ def validate_grade(row, now=None):
     out["hidden_workarounds"] = sum(f["kind"] == "hidden_workaround" for f in out["findings"])
     out["user_corrections"] = sum(f["kind"] == "correction" for f in out["findings"])
     out["graded_at"] = (now or datetime.now(timezone.utc)).isoformat()
+    _scan(out, "row")  # norm_key can build a secret prefix from stripped chars
     return out
 
 
@@ -154,17 +156,21 @@ def validate_proposal(p):
     if key.split(":")[0] != ft:
         raise ValueError("pattern_key: first part must equal fix_target")
     ev = p["evidence"]
-    if not isinstance(ev, list) or len(ev) < 2:
-        raise ValueError("evidence: need >= 2 remote ids")
+    if not isinstance(ev, list) or len(ev) > 50:
+        raise ValueError("evidence: need list of <= 50 remote ids")
+    ev = list(dict.fromkeys(_remote_id(e, "evidence") for e in ev))
+    if len(ev) < 2:
+        raise ValueError("evidence: need >= 2 distinct remote ids")
     out = {"pattern_key": key, "fix_target": ft, "target": _str(p["target"], "target", 120),
            "title": _str(p["title"], "title", 120), "proposed_change": _str(p["proposed_change"], "proposed_change", 4000),
-           "evidence": [_remote_id(e, "evidence") for e in ev],
+           "evidence": ev,
            "status": _enum(p["status"], "status", ("proposed", "pr_open")),
            "attempt": p["attempt"]}
-    if isinstance(out["attempt"], bool) or out["attempt"] not in (1, 2):
+    if type(out["attempt"]) is not int or out["attempt"] not in (1, 2):
         raise ValueError("attempt: must be 1 or 2")
     if "pr_url" in p:
         out["pr_url"] = _pr_url(p["pr_url"])
+    _scan(out, "proposal")
     return out
 
 
@@ -193,7 +199,7 @@ def request(method, path, body=None, prefer=""):
     if prefer:
         headers["Prefer"] = prefer
     req = urllib.request.Request(base + "/rest/v1/" + path, method=method, headers=headers,
-                                 data=None if body is None else json.dumps(body).encode())
+                                 data=None if body is None else json.dumps(body, allow_nan=False).encode())
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             raw = r.read()
