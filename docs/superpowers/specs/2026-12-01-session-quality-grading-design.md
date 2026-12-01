@@ -1,7 +1,7 @@
 # Session quality grading and self-improvement — design
 
 **Date:** 2026-12-01
-**Status:** Draft, awaiting approval
+**Status:** Draft, awaiting approval (builder check done)
 
 ## Why
 
@@ -16,14 +16,14 @@ A trial on 2026-12-01 graded the user's 10 most recent finished cloud sessions b
 the rubric in `quality/rubric.md` (this design moves it there from the trial scratchpad). It
 found:
 
-- 1 hidden workaround. Deadhead's `.[dev]` install broke on `dkimpy`, and the agent
+- 1 hidden workaround. A Python repo's dev install broke on one package, and the agent
   hand-copied the package into site-packages without telling the user.
 - 4 problems that each recurred in more than one session:
   - Repos are not ready in cloud containers: missing `npm ci` / `prisma generate` and the
-    broken `dkimpy` install (4 sessions).
+    broken Python dev install (4 sessions).
   - The Stop hook fired while long checks were still running (4 sessions).
-  - nice-ledger's PR-base and rebase rules are not written down (2 sessions).
-  - Plugin noise: the graft "tokens saved" footer, and 89–104k tokens of baseline context
+  - One repo's PR-base and rebase rules are not written down (2 sessions).
+  - Plugin noise: a tool's "tokens saved" footer leaking into replies, and 89–104k tokens of baseline context
     for one-command sessions (3 sessions).
 - Most fixes target **environment setup scripts and repo `CLAUDE.md` files**, not skills.
 - Per-session scores carried little signal (7 of 10 scored 0.7). The signal was in
@@ -113,10 +113,11 @@ when the variable is not set), and the SQL adds that column. Grades store both i
 
 ### 2. Supabase schema — `supabase/cc_session_quality.sql`
 
-This goes in the same project as `cc_token_usage` (`rpxctiailcrbhcyfkmqn`), **not** the
-production `climatepoint` project. The file is idempotent like the existing SQL.
+This goes in the same project as `cc_token_usage` (the one `CC_USAGE_SUPABASE_URL` points
+to), **not** the user's production app project. The file is idempotent like the existing SQL.
 
-- `cc_session_grades`: one row per (remote_session_id, rubric_version). Columns:
+- `cc_session_grades`: one row per (remote_session_id, rubric_version), upserted when a
+  resumed session is graded again. Columns:
   - ids: `remote_session_id`, `session_id`
   - session info: `title`, `repo`, `session_created_at`, `graded_at`, `rubric_version`,
     `grader_model`
@@ -124,7 +125,7 @@ production `climatepoint` project. The file is idempotent like the existing SQL.
   - counts: `user_turns`, `tool_calls`, `tool_errors`, `user_corrections`,
     `hidden_workarounds`
   - `cost_usd`: last cumulative RESULT
-  - `coverage_complete`
+  - `coverage_complete`, `graded_through` (the session's `updated_at` when graded)
   - `findings` jsonb: an array of findings. Each has:
     - `kind`: hidden_workaround | correction | friction
     - `summary`
@@ -132,12 +133,13 @@ production `climatepoint` project. The file is idempotent like the existing SQL.
       permissions | model_behavior
     - `target`: repo, skill or environment name
     - `fix`: one or two lines
-    - `pattern_key`: e.g. `env_setup:nice-ledger:prisma-generate`
+    - `pattern_key`: e.g. `env_setup:<repo>:prisma-generate`
 - `cc_improvement_proposals`:
   - `pattern_key`, `fix_target`, `target`, `title`, `proposed_change` (exact text)
   - `evidence` (remote_session_ids)
-  - `status`: proposed | pr_open | applied | rejected
-  - `pr_url`, `created_at`, `applied_at`
+  - `status`: proposed | pr_open | applied | rejected | not_working
+  - `attempt` (1 or 2), `pr_url`, `created_at`, `applied_at`, `rejected_at`,
+    `suppress_until`
 - `cc_quality_reports`: `week`, `summary_md`, `created_at`.
 - Views:
   - `cc_quality_weekly`: per ISO week, the number graded, mean efficiency, pass rate, hidden
@@ -150,7 +152,7 @@ production `climatepoint` project. The file is idempotent like the existing SQL.
 ### 3. Grader environment and credentials
 
 - Create a dedicated personal cloud environment, `cc-quality-grader`. Its network allows only
-  `rpxctiailcrbhcyfkmqn.supabase.co` (plus defaults).
+  the `<project-ref>.supabase.co` host from `CC_USAGE_SUPABASE_URL` (plus defaults).
 - Save the Supabase **secret** key as a network secret for that host, with header `apikey`,
   via `request_credential`. The proxy injects it, so the key never sits in an env var or
   the sandbox, and only sessions in this environment get it.
@@ -164,11 +166,23 @@ The prompt lives in `quality/grade-prompt.md` (versioned in this repo).
 - Select sessions from `list_sessions` (mine) that:
   - are idle, completed or archived;
   - were last updated more than 2 hours ago;
-  - have no grade row for the current `rubric_version`;
-  - are not runs of the grader or improvement tasks.
-- Cap at **15 sessions per day** (default). When more qualify, prefer the longest ones (by
-  updated − created) and record the rest as skipped, not dropped. Unknown session retention
-  is the reason to run daily, so nothing ages out.
+  - are not runs of the grader or improvement tasks;
+  - have no grade row for the current `rubric_version`, **or** were resumed since
+    (`updated_at` > `graded_through`). A resumed session is graded again in full and its
+    row replaced, so its findings are never double-counted.
+- Volume: on 2026-12-01 the last 100 sessions spanned Nov 5 – Dec 1, about 4 a day on
+  average. Days with orchestrated child sessions reach about 25.
+- Cap at **15 sessions per day** (default). When more qualify, grade the oldest first and
+  carry the rest over to the next run. Below-cap average volume clears bursts within a few
+  days. The daily cadence protects against unknown session retention.
+- **Backfill (user's choice):** the first runs grade the last 14 days of sessions through the
+  normal queue, about 50 sessions over about 4 runs. This range includes the 10 trial
+  sessions. They are re-graded rather than imported, so the whole baseline uses the same
+  grader, model and rubric version. Mixing in the hand-run Opus trial grades would skew
+  before/after comparisons.
+- **Coverage (user's choice):** grade every session, cap 15 per day.
+- Child sessions (`parent_session_id` set) are graded too. Turns sent by the parent session
+  do not count as user corrections.
 - Use one subagent per session, on **Sonnet** by default. It pages `list_events` (kinds
   user/assistant/result, limit 100, `before_id` = `first_id`), compacts with `quality/trace.py`,
   grades against `quality/rubric.md`, and returns the row as JSON. The coordinator validates
@@ -182,18 +196,27 @@ The prompt lives in `quality/grade-prompt.md` (versioned in this repo).
 The prompt lives in `quality/improve-prompt.md`.
 
 1. Read the last 4 weeks of findings. Merge near-duplicate `pattern_key`s.
-2. Keep only patterns seen in ≥ 2 distinct sessions, excluding `model_behavior`, and with no
-   proposal in status proposed/pr_open/applied.
+2. Keep only patterns that meet all of these:
+   - seen in ≥ 2 distinct sessions;
+   - not `model_behavior`;
+   - no proposal in status proposed or pr_open;
+   - not suppressed (`suppress_until` in the future).
 3. For each kept pattern, by `fix_target`:
    - `claude_md` and `own_skill`: attach the repo (`add_repo`, push access) and open a PR on
-     branch `claude/quality-<slug>`. The PR body cites the evidence sessions and the net line
+     branch `claude/quality-<slug>`. The user's skills repos are listed in the grader environment's non-secret
+     variable `CC_QUALITY_SKILL_REPOS`. A skill found in none of them becomes a proposal row. The PR body cites the evidence sessions and the net line
      change. Never merge. Record it as `pr_open`.
    - Everything else: write a proposal row with the exact change text (for example, the setup
      script lines).
 4. Refresh status:
    - A merged PR becomes `applied`, with the merge time as `applied_at`.
-   - For env proposals, check `get_environment`'s setup script when the environment is
-     editable. Otherwise the user sets the status in the Supabase table editor.
+   - A PR closed without merging becomes `rejected`, with `suppress_until` set 8 weeks out.
+   - Environment and other non-PR proposals: the user sets `applied` or `rejected` (with
+     dates) in the Supabase table editor. The weekly run cannot read other environments'
+     setup scripts. The weekly note lists proposals still `proposed` after 14 days.
+   - If an `applied` pattern recurs in ≥ 2 sessions within 3 weeks of `applied_at`, open
+     one follow-up proposal with `attempt` = 2. If that fails too, mark it `not_working`,
+     report it in the note, and stop proposing it.
 5. Write the weekly note, about 150 words:
    - the overall trend vs the prior 4 weeks, with n;
    - each applied fix's pattern count before and after;
@@ -236,7 +259,7 @@ Chart.js, and the secret key via `load_cloud_sessions`-style loaders.
 
 ## Left to the builder
 
-- Exact cron times. Use `CRON_TZ` with the user's zone. Run the daily task overnight and the
+- Exact cron times, with `CRON_TZ=America/New_York` (the user's choice). Run the daily task overnight and the
   weekly task on Monday. Avoid 6–9 AM Pacific.
 - The JSON schema details, pattern_key normalization rules, and validation.
 - The Quality view layout, which should match the existing dashboard style.
