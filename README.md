@@ -47,6 +47,41 @@ Set these on **your own machine only** — never in a cloud environment, because
 
 `/token-dashboard` and `scripts/report.py` then merge the latest row of every cloud session (the `cc_usage_sessions` view) with your local transcripts; the Source column says which is which. If Supabase is unreachable, local data still shows with a warning. You can also browse `cc_usage_by_repo` in the Supabase table editor.
 
+## Session quality grading (cloud)
+
+A daily scheduled cloud session grades yesterday's cloud sessions (`quality/grade-prompt.md`). A weekly one finds recurring problems and proposes environment changes or opens PRs (`quality/improve-prompt.md`). Results land in the tables from `supabase/cc_session_quality.sql`; the local dashboard shows them in a **Quality** view once `CC_USAGE_SUPABASE_SECRET_KEY` is set on your machine.
+
+Setup:
+
+1. In the Supabase SQL editor run `supabase/cc_token_usage.sql`, then `supabase/cc_session_quality.sql`. Re-run both after each upgrade. Apply the token SQL before this version is merged: the hook's new `remote_session_id` field is rejected until that column exists.
+2. Create a separate grader environment:
+   - Allowed host: only the Supabase project host (`<project-ref>.supabase.co`).
+   - Network secret: the project's **secret** key for that host, header `apikey`, no prefix. Never an env var.
+   - Env vars: `CC_USAGE_SUPABASE_URL`, `CC_USAGE_SUPABASE_KEY` (publishable, so the hook records grader cost), and optionally `CC_QUALITY_SKILL_REPOS` (comma-separated `owner/repo` list the weekly run may search for skills to improve).
+   - Setup script: the two plugin-install lines from "Cloud sessions" above.
+3. Create two scheduled tasks in that environment, both with `connectors: []`, time zone America/New_York, each prompt pointing at its file:
+   - daily grade at 02:17, running `quality/grade-prompt.md`
+   - weekly improve on Monday at 03:47, running `quality/improve-prompt.md`
+
+Optional trigger text (the message that starts the run):
+
+- `SMOKE` grades at most 2 sessions.
+- `DRY RUN` writes nothing and reports what it would do. Try it on the weekly task before its first real run.
+- `Grader model: <name>` picks the model for the grading subagents (daily task only).
+
+### Marking proposals
+
+Weekly runs store environment proposals in `cc_improvement_proposals`. After you act, open it in the Supabase table editor and set `status` together with its date:
+
+- `applied` and `applied_at`
+- `rejected` and `rejected_at` (optionally `suppress_until`, the date before which the pattern is not proposed again)
+
+If you leave a date out, the next weekly run fills it: `applied_at` with the run time, `suppress_until` with the rejection date plus 56 days.
+
+### Cost
+
+Grading is an LLM run per session (roughly 85k tokens each in the design trial), capped at 15 sessions per day. Grader sessions report their own usage like any other, so the real cost shows in the dashboard from week one.
+
 ## Status line
 
 Run `/token-statusline` once. It points `statusLine` in `~/.claude/settings.json` at `scripts/statusline.py`, which prints e.g.

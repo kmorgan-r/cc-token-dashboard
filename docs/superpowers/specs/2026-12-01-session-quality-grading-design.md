@@ -1,7 +1,7 @@
 # Session quality grading and self-improvement — design
 
 **Date:** 2026-12-01
-**Status:** Draft, awaiting approval (builder check done)
+**Status:** Approved, implemented
 
 ## Why
 
@@ -28,7 +28,7 @@ found:
 - Most fixes target **environment setup scripts and repo `CLAUDE.md` files**, not skills.
 - Per-session scores carried little signal (7 of 10 scored 0.7). The signal was in
   patterns across sessions.
-- Cost: about 843k tokens for 10 sessions, or about 85k per session, with Opus subagents.
+- Cost: about 843k tokens for 10 sessions, or about 85k per session, with subagents on the most capable model.
 
 ## Goals
 
@@ -178,12 +178,12 @@ The prompt lives in `quality/grade-prompt.md` (versioned in this repo).
 - **Backfill (user's choice):** the first runs grade the last 14 days of sessions through the
   normal queue, about 50 sessions over about 4 runs. This range includes the 10 trial
   sessions. They are re-graded rather than imported, so the whole baseline uses the same
-  grader, model and rubric version. Mixing in the hand-run Opus trial grades would skew
+  grader, model and rubric version. Mixing in the hand-run trial grades from the most capable model would skew
   before/after comparisons.
 - **Coverage (user's choice):** grade every session, cap 15 per day.
 - Child sessions (`parent_session_id` set) are graded too. Turns sent by the parent session
   do not count as user corrections.
-- Use one subagent per session, on **Sonnet** by default. It pages `list_events` (kinds
+- Use one subagent per session, on **a mid-tier model** by default. It pages `list_events` (kinds
   user/assistant/result, limit 100, `before_id` = `first_id`), compacts with `quality/trace.py`,
   grades against `quality/rubric.md`, and returns the row as JSON. The coordinator validates
   the JSON and inserts it. The trial prompt and `trace.py` from the 2026-12-01 run are the
@@ -247,7 +247,7 @@ Chart.js, and the secret key via `load_cloud_sessions`-style loaders.
   parse finds no events, the grade run must fail loudly, not grade empty traces.
 - **Retention.** How long the session API keeps old sessions is unknown. The daily cadence
   and skip-recording mitigate this.
-- **Cost.** The trial averaged about 85k tokens per session on Opus. The Sonnet grader, the
+- **Cost.** The trial averaged about 85k tokens per session on the most capable model. The mid-tier grader, the
   15/day cap and compact traces bound it. The real cost is visible in the dashboard from week 1.
 - **Noise.** The session mix changes week to week, so the overall trend is noisy. Per-pattern
   before/after counts are the primary evidence. The overall trend is secondary and always

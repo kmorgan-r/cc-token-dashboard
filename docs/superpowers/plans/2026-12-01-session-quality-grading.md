@@ -454,7 +454,7 @@ Run `put-grade` through `store.main(["put-grade", path])`, with `CC_USAGE_SUPABA
        - `created_at` ≥ floor;
        - it is ungraded, or `updated_at` > its `graded_through`.
      - Sort oldest `created_at` first. Take the cap.
-  3. **Grade.** Dispatch one subagent per session (Agent tool, `model: "sonnet"`), at most 5 at a time. Include the verbatim **Grader subagent prompt** section with placeholders `{SESSION_ID} {TITLE} {CREATED_AT} {UPDATED_AT} {PARENT} {Q} {OUT} {KNOWN_KEYS}`. The subagent:
+  3. **Grade.** Dispatch one subagent per session (Agent tool, a mid-tier model, or `MODEL` from the trigger text), at most 5 at a time. Include the verbatim **Grader subagent prompt** section with placeholders `{SESSION_ID} {TITLE} {CREATED_AT} {UPDATED_AT} {PARENT} {Q} {OUT} {KNOWN_KEYS}`. The subagent:
      1. Pages `list_events` (kinds `["user","assistant","result"]`, limit 100; then `before_id` = `first_id` while `has_more`, at most 20 pages; more remaining → `coverage_complete: false`).
      2. Saves any page not already persisted to a file under `{OUT}/pages/`.
      3. Runs `trace.py stats` and then `trace.py trace`.
