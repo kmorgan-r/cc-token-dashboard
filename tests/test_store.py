@@ -22,7 +22,7 @@ F = {"kind": "hidden_workaround", "summary": "needed prisma generate by hand", "
      "target": "alice/app", "fix": "run prisma generate in setup", "pattern_key": "env_setup:alice/app:prisma"}
 VALID = {"remote_session_id": "session_A1", "session_id": "", "title": "t", "repo": "alice/app",
          "session_created_at": "2026-11-30T10:00:00Z", "graded_through": "2026-11-30T11:00:00Z",
-         "rubric_version": "eff-v1", "grader_model": "test-model", "outcome": "delivered", "efficiency": 0.7,
+         "rubric_version": "eff-v1", "grader_model": "test-model", "outcome": "delivered", "efficiency": 0.1,
          "user_turns": 3, "tool_calls": 10, "tool_errors": 1, "cost_usd": None, "coverage_complete": True,
          "findings": [F]}
 PROP = {"pattern_key": "env_setup:alice/app:prisma", "fix_target": "env_setup", "target": "alice/app",
@@ -64,7 +64,7 @@ class Validate(unittest.TestCase):
         row = dict(VALID, findings=[dict(F, pattern_key="Env_Setup:alice/app:Prisma Generate")])
         out = store.validate_grade(row, now=NOW)
         self.assertEqual(out["findings"][0]["pattern_key"], "env_setup:alice/app:prisma-generate")
-        self.assertEqual((out["pass"], out["hidden_workarounds"], out["user_corrections"]), (True, 1, 0))
+        self.assertEqual((out["pass"], out["hidden_workarounds"], out["user_corrections"]), (False, 1, 0))
         self.assertEqual(out["graded_at"], NOW.isoformat())
 
     def test_rejections(self):
@@ -92,6 +92,10 @@ class Validate(unittest.TestCase):
             "infinite cost": dict(VALID, cost_usd=float("inf")),
             "nan cost": dict(VALID, cost_usd=float("nan")),
             "non-bool coverage": dict(VALID, coverage_complete=1),
+            "0.1 without hidden finding": dict(VALID, findings=[]),
+            "hidden finding above 0.1": dict(VALID, efficiency=0.4),
+            "unknown rubric": dict(VALID, rubric_version="eff-v1 "),
+            "rubric v2": dict(VALID, rubric_version="eff-v2"),
         }
         for name, row in bad.items():
             with self.assertRaises(ValueError, msg=name):
@@ -99,7 +103,9 @@ class Validate(unittest.TestCase):
 
     def test_pass_line(self):
         self.assertFalse(store.validate_grade(dict(VALID, efficiency=0.1), now=NOW)["pass"])
-        self.assertTrue(store.validate_grade(dict(VALID, efficiency=0.4, cost_usd=1.5), now=NOW)["pass"])
+        ok = dict(VALID, efficiency=0.4, cost_usd=1.5, findings=[dict(F, kind="friction")])
+        self.assertTrue(store.validate_grade(ok, now=NOW)["pass"])
+        self.assertTrue(store.validate_grade(dict(ok, efficiency=1.0, findings=[]), now=NOW)["pass"])
 
     def test_proposal_rules(self):
         store.validate_proposal(dict(PROP, pr_url="https://github.com/alice/app/pull/1"))
@@ -123,6 +129,15 @@ class Validate(unittest.TestCase):
             store.validate_proposal(dict(PROP, proposed_change=text))
         for text in ("sk-" + "a" * 16, "use sk-" + "a" * 16, "key=sk-" + "a" * 16):
             with self.assertRaises(ValueError, msg=text):
+                store.validate_proposal(dict(PROP, proposed_change=text))
+
+    def test_more_key_formats(self):
+        for text in ("risk_level is high", "run task_test_case first", "use mask_test_validation",
+                     "Stripe sk_live keys go in secrets", "set the eyJ prefix check", "AIza is a prefix"):
+            store.validate_proposal(dict(PROP, proposed_change=text))
+        for text in ("eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.c2ln",
+                     "STRIPE_KEY=sk_live_" + "a1" * 6, "rk_test_" + "B" * 12, "key AIza" + "x_-9" * 8):
+            with self.assertRaises(ValueError, msg=text[:12]):
                 store.validate_proposal(dict(PROP, proposed_change=text))
 
     def test_proposal_evidence_deduped(self):

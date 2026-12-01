@@ -22,11 +22,14 @@ FIX_TARGETS = ("claude_md", "own_skill", "env_setup", "env_network", "plugin_con
                "model_behavior")
 STATUSES = ("proposed", "pr_open", "applied", "rejected", "not_working")
 EFFICIENCY = (0.1, 0.4, 0.7, 1.0)
+RUBRICS = ("eff-v1",)
 PASS_LINE = 0.4
 WINDOW_DAYS = 28
 PAGE = 1000
 SECRET_RE = re.compile(r"(sb_secret_|sb_publishable_|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16}|gh[pousr]_[A-Za-z0-9]{20}"
-                       r"|github_pat_|xox[abpr]-|AKIA[0-9A-Z]{16}|-----BEGIN)")
+                       r"|github_pat_|xox[abpr]-|AKIA[0-9A-Z]{16}|-----BEGIN"
+                       r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"  # JWT, e.g. legacy Supabase service_role
+                       r"|(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{10}|AIza[0-9A-Za-z_-]{30})")
 _RID = re.compile(r"^session_[A-Za-z0-9]+$")
 _TSFMT = "%Y-%m-%dT%H:%M:%SZ"  # no '+', so query strings survive decoding
 
@@ -113,7 +116,7 @@ def validate_grade(row, now=None):
            "title": _str(row["title"], "title", 200), "repo": _str(row["repo"], "repo", 200),
            "session_created_at": _ts(row["session_created_at"], "session_created_at"),
            "graded_through": _ts(row["graded_through"], "graded_through"),
-           "rubric_version": _str(row["rubric_version"], "rubric_version", 20, 1),
+           "rubric_version": _enum(row["rubric_version"], "rubric_version", RUBRICS),
            "grader_model": _str(row["grader_model"], "grader_model", 60),
            "outcome": _enum(row["outcome"], "outcome", OUTCOMES)}
     eff = row["efficiency"]
@@ -136,6 +139,8 @@ def validate_grade(row, now=None):
     out["pass"] = eff >= PASS_LINE
     out["hidden_workarounds"] = sum(f["kind"] == "hidden_workaround" for f in out["findings"])
     out["user_corrections"] = sum(f["kind"] == "correction" for f in out["findings"])
+    if (eff == 0.1) != (out["hidden_workarounds"] > 0):
+        raise ValueError("efficiency: 0.1 if and only if there is a hidden_workaround finding")
     out["graded_at"] = (now or datetime.now(timezone.utc)).isoformat()
     _scan(out, "row")  # norm_key can build a secret prefix from stripped chars
     return out
