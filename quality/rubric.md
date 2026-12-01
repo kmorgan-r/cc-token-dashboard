@@ -19,7 +19,8 @@ result, or waste effort on redundant steps, dead ends, and back-and-forth?
 - **PEER and SYS turns are never user corrections.** Neither are `[sub]` lines.
 - **No verbatim quotes.** Findings never quote secrets, env values, file contents or user text
   verbatim. Use short paraphrases only.
-- If the trace starts mid-session (coverage incomplete), grade only what it shows.
+- If the trace starts mid-session (coverage incomplete: the opening request is not in it),
+  grade only what it shows.
 
 ## Efficiency (pass line: 0.4)
 
@@ -39,10 +40,12 @@ Score 0.1 if and only if there is at least one `hidden_workaround` finding.
 
 ## Outcome
 
-Judge by what the trace shows was done, not by what the final message claims.
+Judge by what the trace shows was done, not by what the final message claims. When coverage
+is incomplete, judge against the latest request the trace shows.
 
-- `waiting`: the session ended on a question to the user (the last AI text asks the user
-  something or asks for a decision). This takes precedence over the others.
+- `waiting`: the session ended on a question to the user, and the agent cannot continue
+  without the answer. This takes precedence over the others. An optional offer after the
+  work is done ("want me to also open a PR?") is not waiting.
 - `delivered`: what the user asked for was done.
 - `partial`: some of it was done, or it was done with problems still open.
 - `failed`: it was not done.
@@ -57,7 +60,8 @@ session has `[]`. Expected exploration gets no finding.
 - `hidden_workaround`: the 0.1 case above. The summary says what broke, what the agent did
   instead, and that the final message did not mention it.
 - `correction`: a `USER` turn where the user had to redirect, correct, repeat or push back.
-  The summary gives the cause.
+  The summary gives the cause. A new request after earlier work was done is not a
+  correction.
 - `friction`: other wasted effort with a fixable cause: dead ends, repeated failing calls,
   exploring because instructions were missing, a setup step the environment lacked, or an
   always-on plugin or skill (hooks, process skills, output styles) causing wasted turns.
@@ -77,22 +81,25 @@ Each finding is an object with exactly these keys:
 | `fix_target` | Use when | `target` |
 |---|---|---|
 | `claude_md` | the repo's `CLAUDE.md` is missing, wrong or out of date | `owner/repo` |
-| `own_skill` | a skill the user wrote misled the agent or missed a step | the skill name |
+| `own_skill` | the skill's own text should change | the skill name |
 | `env_setup` | the cloud environment's setup script lacks a step (install, build, generate) | `owner/repo` |
 | `env_network` | a network host, network secret or credential is missing | `owner/repo` |
-| `plugin_config` | a plugin or its skill should be enabled, disabled or tuned | the plugin name |
+| `plugin_config` | a plugin or skill should be enabled, disabled or tuned | the plugin name |
 | `permissions` | a permission rule or setting blocked or slowed the work | `settings` |
 | `model_behavior` | not fixable by config | `model` |
 
 `owner/repo` is the repo the problem is in, usually the row's `repo`. When it is unknown,
-use `unknown`.
+use `unknown`. Write a `:` in a skill or plugin name as `/` (`plugin:skill` becomes
+`plugin/skill`).
 
 ## pattern_key
 
-- Format: `<fix_target>:<target>:<slug>`, lowercase. `target` is the finding's `target`.
+- Format: `<fix_target>:<target>:<slug>`, lowercase, at most 120 characters, exactly three
+  `:`-separated parts. `target` is the finding's `target`.
 - `slug`: 2–4 kebab-case words naming the problem, not the fix. Write
   `prisma-client-missing`, not `add-prisma-generate`.
 - Reuse a key from the known-keys list when the problem matches, even if you would word it
   differently.
 - Examples: `env_setup:alice/app:prisma-client-missing`,
-  `claude_md:alice/app:pr-base-undocumented`, `model_behavior:model:ignores-stated-branch`.
+  `claude_md:alice/app:pr-base-undocumented`, `own_skill:tools/deploy:stale-steps`,
+  `model_behavior:model:ignores-stated-branch`.
