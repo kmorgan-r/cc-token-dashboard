@@ -23,7 +23,7 @@ create table if not exists public.cc_session_grades (
   hidden_workarounds int not null check (hidden_workarounds >= 0),
   cost_usd numeric,
   coverage_complete boolean not null,
-  findings jsonb not null default '[]',
+  findings jsonb not null default '[]' check (jsonb_typeof(findings) = 'array'),
   unique (remote_session_id, rubric_version)
 );
 
