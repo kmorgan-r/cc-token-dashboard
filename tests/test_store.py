@@ -153,7 +153,20 @@ class Cli(unittest.TestCase):
     def test_secret_rejected_before_network(self):
         rc, _, err, reqs = run(["put-grade", tmpfile(dict(VALID, findings=[dict(F, fix="sk-" + "a" * 16)]))])
         self.assertEqual((rc, reqs), (1, []))
-        self.assertTrue(err.startswith("error: "))
+        self.assertTrue(err.startswith("error: invalid: "))
+
+    def test_only_validation_errors_say_invalid(self):
+        import urllib.error
+
+        def down(req, timeout=None):
+            raise urllib.error.URLError("timed out")
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, ENV, clear=True), mock.patch("urllib.request.urlopen", down), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(store.main(["put-proposal", tmpfile(PROP)]), 1)
+        self.assertEqual(err.getvalue().strip(), "error: <urlopen error timed out>")
+        rc, _, err2, _ = run(["put-proposal", tmpfile(dict(PROP, title="x" * 121))])
+        self.assertEqual((rc, err2.strip()), (1, "error: invalid: title: need string of 0-120 chars"))
 
     def test_missing_url(self):
         rc, _, err, reqs = run(["keys"], env={})

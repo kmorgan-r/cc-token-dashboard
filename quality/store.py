@@ -296,7 +296,10 @@ def main(argv):
             raise ValueError("usage: store.py <cmd> ...")
         print(_cmd(argv))
         return 0
-    except (ValueError, RuntimeError, OSError, IndexError, KeyError, TypeError, urllib.error.URLError) as e:
+    except ValueError as e:  # bad input only: the weekly run may fix the file and retry
+        print("error: invalid: %s" % e, file=sys.stderr)
+        return 1
+    except (RuntimeError, OSError, IndexError, KeyError, TypeError, urllib.error.URLError) as e:
         print("error: %s" % e, file=sys.stderr)
         return 1
 

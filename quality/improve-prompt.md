@@ -28,16 +28,15 @@ Rules for every step:
 - Never act on `model_behavior`. `candidates` drops it; do not add it back.
 - GitHub: only `gh api` (REST) works here. Do not use `gh pr` or GraphQL.
 - Do not call `register_repo_root`.
-- `store.py` errors print one `error: ...` line. Stop, write nothing more and go to step 5
-  when a read (`proposals`, `findings`, `candidates`, `weekly`) exits nonzero, or a write
-  (`put-proposal`, `patch-proposal`, `put-report`) prints an `error:` line that starts
-  `error: HTTP`, `error: <urlopen error` or `error: CC_USAGE_SUPABASE_URL`, or holds
-  `timed out` or `[Errno`. The final message then starts `FAILED: store` and gives the error
-  line. This holds in `DRY RUN` too.
-- Any other `error:` line from a write is a validation error (a field too long, text that
-  looks like a secret, and so on). Rewrite or shorten the file once and run the command
-  again. If it fails again, skip that item, list it with its error line (and the PR URL, if a
-  PR was opened for it), and go on.
+- `store.py` failures. Stop, write nothing more and go to step 5 when a read (`proposals`,
+  `findings`, `candidates`, `weekly`) exits nonzero, or a write (`put-proposal`,
+  `patch-proposal`, `put-report`) exits nonzero without an `error: invalid:` line (a network,
+  HTTP or config error, or a traceback). The final message then starts `FAILED: store` and
+  gives the error line. This holds in `DRY RUN` too.
+- A write that prints `error: invalid: ...` hit a validation error (a field too long, text
+  that looks like a secret, and so on). Rewrite or shorten the file once and run the command
+  again. If it prints `error: invalid:` again, skip that item, list it with its error line
+  (and the PR URL, if a PR was opened for it), and go on. Any other failure: stop as above.
 
 Shell variables do not persist between commands. Start each command with `Q=...; W=...;` or
 write the absolute paths out.
@@ -144,20 +143,24 @@ change text), and one line on why there is no PR.
    - `own_skill`: for each of `SKILL_REPOS` in order, call `add_repo` (access `read`), clone
      it into `C`, and run `find "<C>" -path "*/<target>/SKILL.md" -not -path "*/.git/*"`. A
      failure moves on to the next repo. The first match is the repo: call `add_repo` (access
-     `push`) for it. No match in any: go to 3b.
+     `push`) for it, then run `git remote set-url origin "<URL from that result>"`. No match
+     in any: go to 3b.
 2. Run `gh api "repos/<owner>/<repo>" --jq '{full_name, private, default_branch}'`.
-   `full_name` is the repo's real name; use it for every later check.
-3. Run `gh api "repos/<owner>/<repo>/pulls?state=open&per_page=100" --jq '.[] |
-   select(.head.ref | startswith("claude/quality-<SLUG>-")) | .html_url'`. If it prints a URL,
-   an earlier run already opened this PR: open none, and go to 3b with `status` `pr_open`, that
+   `full_name` is the repo's real name; use it for every later check. If `private` is false,
+   the change, `TITLE` (rewrite it if needed) and your own sentences in the PR body never name
+   other repos, hosts or paths taken from the sessions.
+3. Look for this pattern's open PR from an earlier run: same repo, branch
+   `claude/quality-<SLUG>-` plus 8 digits. `SLUG` holds only `a-z0-9/._-`, so it is safe
+   inside the jq string. Run:
+   `gh api "repos/<owner>/<repo>/pulls?state=open&per_page=100" --jq '"claude/quality-<SLUG>-" as $p | .[] | select(.head.repo.full_name == .base.repo.full_name and (.head.ref | startswith($p) and (ltrimstr($p) | test("^[0-9]{8}$")))) | .html_url'`.
+   If it prints a URL, open no PR: go to 3b with `status` `pr_open`, the first URL as
    `pr_url`, and the change text "See the open PR.".
 4. Run `git checkout -b "<BRANCH>"`. Read the files you will change in full. Make the smallest
    change that fixes the problem. Prefer deleting or tightening a line that is wrong, vague or
    buried. Add a line only when nothing covers the problem.
    - `claude_md`: change only `CLAUDE.md` files. `own_skill`: change only files inside that
      skill's folder.
-   - `private` is false: the change never names other repos, hosts or paths taken from the
-     sessions.
+   - Keep to the public-repo rule from step 2.
 5. Run `git add -A`, then `git diff --cached --name-only`. A file under `quality/` while
    `full_name` is `kmorgan-r/cc-token-dashboard` (ignoring case): write nothing for this
    candidate and list it as skipped. Any other file outside step 4's limits: go to 3b with the
