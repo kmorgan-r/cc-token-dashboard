@@ -402,7 +402,7 @@ function renderQuality(q, msg) {
       responsive: true,
       scales: {
         x: { ticks: tick, grid },
-        y: { min: 0, max: 1, ticks: tick, grid },
+        y: { min: 0, suggestedMax: 1, ticks: tick, grid },
         y1: { position: 'right', ticks: { ...tick, callback: v => fmtTokens(v) }, grid: { drawOnChartArea: false } },
       },
       plugins: {
