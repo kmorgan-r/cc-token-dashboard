@@ -118,6 +118,13 @@ class Validate(unittest.TestCase):
             with self.assertRaises(ValueError, msg=name):
                 store.validate_proposal(p)
 
+    def test_sk_needs_left_boundary(self):
+        for text in ("task-oriented-workflow-steps", "risk-assessment-checklist-x"):
+            store.validate_proposal(dict(PROP, proposed_change=text))
+        for text in ("sk-" + "a" * 16, "use sk-" + "a" * 16, "key=sk-" + "a" * 16):
+            with self.assertRaises(ValueError, msg=text):
+                store.validate_proposal(dict(PROP, proposed_change=text))
+
     def test_proposal_evidence_deduped(self):
         out = store.validate_proposal(dict(PROP, evidence=["session_a", "session_b", "session_a"]))
         self.assertEqual(out["evidence"], ["session_a", "session_b"])

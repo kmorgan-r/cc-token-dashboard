@@ -25,7 +25,7 @@ EFFICIENCY = (0.1, 0.4, 0.7, 1.0)
 PASS_LINE = 0.4
 WINDOW_DAYS = 28
 PAGE = 1000
-SECRET_RE = re.compile(r"(sb_secret_|sb_publishable_|sk-[A-Za-z0-9_-]{16}|gh[pousr]_[A-Za-z0-9]{20}"
+SECRET_RE = re.compile(r"(sb_secret_|sb_publishable_|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16}|gh[pousr]_[A-Za-z0-9]{20}"
                        r"|github_pat_|xox[abpr]-|AKIA[0-9A-Z]{16}|-----BEGIN)")
 _RID = re.compile(r"^session_[A-Za-z0-9]+$")
 _TSFMT = "%Y-%m-%dT%H:%M:%SZ"  # no '+', so query strings survive decoding

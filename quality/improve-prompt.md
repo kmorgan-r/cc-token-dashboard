@@ -17,18 +17,27 @@ Fixed values:
 - `REPO_RE`: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` (an `owner/name`).
 - `SKILL_RE`: `^[A-Za-z0-9_.-]+$` (a skill name).
 - `PR_RE`: `^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)$`.
+- `REPO_RE`, `SKILL_RE` and `PR_RE` also reject any part that is `.` or `..`.
 - At most 3 PRs opened per run. Other proposal rows are not capped.
 
 Rules for every step:
 
 - Never merge, approve or close a PR. Never push to a default branch. Never force-push.
-- Never edit, and never propose a change to, anything under `quality/` in
-  `kmorgan-r/cc-token-dashboard`.
+- Never create, edit, or propose a change to, anything under `quality/` in
+  `kmorgan-r/cc-token-dashboard` (compare repo names ignoring case).
 - Never act on `model_behavior`. `candidates` drops it; do not add it back.
 - GitHub: only `gh api` (REST) works here. Do not use `gh pr` or GraphQL.
 - Do not call `register_repo_root`.
-- Any `store.py` command that exits nonzero (also in `DRY RUN`): stop. Write nothing more and
-  go to step 5. The final message starts `FAILED: store` and gives the error line.
+- `store.py` errors print one `error: ...` line. Stop, write nothing more and go to step 5
+  when a read (`proposals`, `findings`, `candidates`, `weekly`) exits nonzero, or a write
+  (`put-proposal`, `patch-proposal`, `put-report`) prints an `error:` line that starts
+  `error: HTTP`, `error: <urlopen error` or `error: CC_USAGE_SUPABASE_URL`, or holds
+  `timed out` or `[Errno`. The final message then starts `FAILED: store` and gives the error
+  line. This holds in `DRY RUN` too.
+- Any other `error:` line from a write is a validation error (a field too long, text that
+  looks like a secret, and so on). Rewrite or shorten the file once and run the command
+  again. If it fails again, skip that item, list it with its error line (and the PR URL, if a
+  PR was opened for it), and go on.
 
 Shell variables do not persist between commands. Start each command with `Q=...; W=...;` or
 write the absolute paths out.
@@ -58,7 +67,8 @@ Any error in step 0: stop. The final message starts `FAILED: setup` and gives th
 ## 1. Refresh PR status
 
 Run `python3 -I "$Q/quality/store.py" proposals > "$W/proposals.json"`: every proposal row,
-with `id`, `pattern_key`, `title`, `status`, `attempt`, `pr_url`, `created_at`, `applied_at`.
+with `id`, `pattern_key`, `title`, `status`, `attempt`, `pr_url`, `created_at`, `applied_at`,
+`rejected_at` and `suppress_until`.
 
 To patch a row, Write the JSON object to `$W/patch-<id>.json`, then run
 `python3 -I "$Q/quality/store.py" patch-proposal <id> "$W/patch-<id>.json"`. In `DRY RUN`,
@@ -106,55 +116,71 @@ Set `OPENED` = 0 (PRs opened) and `DEFERRED` = 0. For each candidate, in order
 
 1. `action` `not_working`: patch `{"status": "not_working"}` on `proposal_id` (as in step 1).
    Nothing else for this candidate.
-2. `SLUG`: the third `:` part of `pattern_key`. `BRANCH`: `claude/quality-<SLUG>`, or
-   `claude/quality-<SLUG>-2` when `attempt` is 2. `TITLE`: a title you write, at most 120
+2. `SLUG`: the third `:` part of `pattern_key`. `BRANCH`: `claude/quality-<SLUG>-<D>`, where
+   `<D>` is `MONDAY` without dashes (`YYYYMMDD`). `TITLE`: a title you write, at most 120
    characters of plain words, with no quotes, `$`, backticks or backslashes.
 3. `action` `retry`: attempt 1 is the newest row in `proposals.json` whose `pattern_key` is
    this key or maps to it in `aliases.json`. `proposed_change` starts with one line on what
    attempt 1 changed (its title and `pr_url`).
-4. `fix_target` `claude_md` or `own_skill`: if `OPENED` is 3, write nothing for this
-   candidate and add 1 to `DEFERRED` (it stays a candidate for next week). Otherwise open a PR
-   (3a). In `DRY RUN`, skip 3a: report the repo (or the skill repos to search) and `BRANCH`,
-   and add 1 to `OPENED`. Any other `fix_target`: 3b.
+4. A candidate can become a PR only when one of these holds:
+   - `fix_target` is `claude_md`, `target` matches `REPO_RE`, and `target` equals (ignoring
+     case) the `repo` of at least one of its `evidence` sessions in `findings.json`;
+   - `fix_target` is `own_skill`, `target` matches `SKILL_RE`, and `SKILL_REPOS` is not empty.
+
+   Such a candidate: if `OPENED` is 3, write nothing for it and add 1 to `DEFERRED` (it stays
+   a candidate for next week). Otherwise go to 3a. In `DRY RUN`, skip 3a: report the repo (or
+   the skill repos to search) and `BRANCH`, and add 1 to `OPENED`. Every other candidate: 3b.
 
 ### 3a. PR
 
-Any failure in `add_repo`, the clone, the commit, the push or a `gh api` call: go to 3b with
-`status` `proposed`, the diff if you have one (else the exact change text), and one line on
-why there is no PR.
+Any failure in `add_repo` on the PR's repo, the clone, a `gh api` call, `git checkout -b`, the
+commit or the push: go to 3b with `status` `proposed`, the diff if you have one (else the exact
+change text), and one line on why there is no PR.
 
-1. Repo. `claude_md`: `target` is the repo; it must match `REPO_RE`, else go to 3b.
-   `own_skill`: `target` must match `SKILL_RE`, else go to 3b. Try each of `SKILL_REPOS` in
-   order with steps 2 and 3. The repo is the first whose clone has
-   `find "<C>" -path "*/<target>/SKILL.md" -not -path "*/.git/*"`. None: go to 3b.
-2. Call `add_repo` with access `push` for `<owner>/<repo>`.
-3. Clone it, with the URL the `add_repo` result gives, into `C` = `$W/repo-<i>-<owner>-<repo>`
-   (absolute). Run every later git command as `git -C "<C>" ...`.
+1. Repo and clone. `C` = `$W/repo-<i>-<owner>-<repo>` (absolute). Run every git command as
+   `git -C "<C>" ...`.
+   - `claude_md`: the repo is `target`. Call `add_repo` (access `push`), then clone it into
+     `C` with the URL the result gives.
+   - `own_skill`: for each of `SKILL_REPOS` in order, call `add_repo` (access `read`), clone
+     it into `C`, and run `find "<C>" -path "*/<target>/SKILL.md" -not -path "*/.git/*"`. A
+     failure moves on to the next repo. The first match is the repo: call `add_repo` (access
+     `push`) for it. No match in any: go to 3b.
+2. Run `gh api "repos/<owner>/<repo>" --jq '{full_name, private, default_branch}'`.
+   `full_name` is the repo's real name; use it for every later check.
+3. Run `gh api "repos/<owner>/<repo>/pulls?state=open&per_page=100" --jq '.[] |
+   select(.head.ref | startswith("claude/quality-<SLUG>-")) | .html_url'`. If it prints a URL,
+   an earlier run already opened this PR: open none, and go to 3b with `status` `pr_open`, that
+   `pr_url`, and the change text "See the open PR.".
 4. Run `git checkout -b "<BRANCH>"`. Read the files you will change in full. Make the smallest
    change that fixes the problem. Prefer deleting or tightening a line that is wrong, vague or
-   buried. Add a line only when nothing covers the problem. `claude_md`: change only
-   `CLAUDE.md` files. `own_skill`: change only files inside that skill's folder.
-5. Run `git add -A`, then `git diff --cached --name-only`. A file under `quality/` in
-   `kmorgan-r/cc-token-dashboard`: write nothing for this candidate and list it as skipped.
-   Any other file outside step 4's limits: go to 3b with the exact change text.
+   buried. Add a line only when nothing covers the problem.
+   - `claude_md`: change only `CLAUDE.md` files. `own_skill`: change only files inside that
+     skill's folder.
+   - `private` is false: the change never names other repos, hosts or paths taken from the
+     sessions.
+5. Run `git add -A`, then `git diff --cached --name-only`. A file under `quality/` while
+   `full_name` is `kmorgan-r/cc-token-dashboard` (ignoring case): write nothing for this
+   candidate and list it as skipped. Any other file outside step 4's limits: go to 3b with the
+   exact change text.
 6. Run `git diff --cached --numstat`. `ADD` and `DEL` are the column sums; `NET` = `ADD` −
-   `DEL`. `NET` > 10, or nothing changed: go to 3b with the diff (`git diff --cached`).
+   `DEL`. Nothing changed: write nothing for this candidate and list it as skipped. `NET` > 10:
+   go to 3b with the diff (`git diff --cached`).
 7. Write `$W/commit-<i>.txt`: `TITLE`, a blank line, then the commit attribution lines your
    session's instructions require. Run `git commit -F "$W/commit-<i>.txt"`, then
    `git push origin "<BRANCH>"` (never `--force`).
-8. Run `gh api "repos/<owner>/<repo>" --jq '{private, default_branch}'`.
-9. Write `$W/pr-body-<i>.md`:
+8. Write `$W/pr-body-<i>.md`:
    - what the change does and why, in 2-3 sentences of your own; never quote finding or
      transcript text;
+   - the review call-outs (see 3b);
    - evidence: if `private` is true, the `evidence` ids; otherwise only their count, and that
      the ids are in the proposal row for `<pattern_key>`;
    - `Net lines: +<ADD> -<DEL> (<NET>)`;
    - for attempt 2, what attempt 1 changed;
    - that the weekly cc-quality run opened it and never merges it;
    - last, the PR attribution footer your session's instructions require.
-10. Run `gh api "repos/<owner>/<repo>/pulls" -f title="<TITLE>" -f head="<BRANCH>"
-    -f base="<default_branch>" -F body=@"$W/pr-body-<i>.md" --jq .html_url`.
-11. Add 1 to `OPENED`. Go to 3b with `status` `pr_open`, `pr_url` = that URL, and the diff.
+9. Run `gh api "repos/<owner>/<repo>/pulls" -f title="<TITLE>" -f head="<BRANCH>"
+   -f base="<default_branch>" -F body=@"$W/pr-body-<i>.md" --jq .html_url`.
+10. Add 1 to `OPENED`. Go to 3b with `status` `pr_open`, `pr_url` = that URL, and the diff.
 
 ### 3b. Proposal row
 
@@ -163,10 +189,12 @@ Write `$W/prop-<i>.json` with exactly these keys, then run
 
 - `pattern_key`, `fix_target`, `target`, `attempt`: the candidate's, unchanged.
 - `title`: `TITLE`.
-- `proposed_change`: the exact change, ready to paste, at most 4,000 characters. `env_setup`:
+- `proposed_change`: the exact change, ready to paste, 1 to 4,000 characters. `env_setup`:
   the exact setup script lines. `env_network`: the exact hosts. `permissions`,
   `plugin_config`: the exact setting lines. From 3a: the diff (cut to the changed lines if too
-  long). Never include tokens, keys or env values.
+  long). Never include tokens, keys or env values. Review call-outs: each added host, URL,
+  download-and-run line (such as `curl ... | sh`) or widened permission gets its own line,
+  starting `Review:`.
 - `evidence`: the candidate's `evidence` (the first 50 if there are more).
 - `status`: `pr_open` or `proposed`. `pr_url`: only with `pr_open`.
 
@@ -226,15 +254,16 @@ Example (synthetic):
 The final message starts with the first of these that applies: `FAILED: setup`,
 `FAILED: store`, `OK`. Then give:
 
+- the URL of any PR opened without a proposal row (after `FAILED: store` or a skipped row),
+  so the user can record it;
 - PRs opened (URL, `pattern_key`, net lines) and proposal rows written (title, `fix_target`,
   status, and for a PR fallback why);
 - `DEFERRED`: PR candidates left for next week by the 3-PR cap (their `pattern_key`s);
 - rows patched (id and new values) and the aliases used;
-- skipped rows and candidates, and each failed `gh api`, `add_repo`, clone or push, with its
-  error line;
-- after `FAILED: store`: the URL of any PR opened without a proposal row, so the user can
-  record it;
+- skipped rows and candidates, and each failed `gh api`, `add_repo`, clone, push or
+  validation, with its error line;
 - the note text, or that no note was written.
 
 In `DRY RUN`, say that nothing was written or opened, and list each write it would have made.
-Never include finding summaries, fixes or transcript text.
+Also say that statuses were not refreshed (merged or closed PRs, and the step 1 date patches),
+so the candidates may be stale. Never include finding summaries, fixes or transcript text.
