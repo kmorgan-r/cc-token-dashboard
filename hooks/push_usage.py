@@ -25,6 +25,9 @@ def build_row(payload):
         return None
     cwd = payload.get("cwd") or os.getcwd()
     branch = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd)
+    # cse_<suffix> in the env maps to session_<suffix>, the id the cloud grading joins on.
+    rsid = os.environ.get("CLAUDE_CODE_REMOTE_SESSION_ID", "")
+    remote_session_id = "session_" + rsid[len("cse_"):] if rsid.startswith("cse_") else ""
     return {
         "session_id": session_id,
         "source": "cloud" if os.environ.get("CLAUDE_CODE_REMOTE") else "local",
@@ -32,6 +35,7 @@ def build_row(payload):
         "repo": ccusage.repo_from_cwd(cwd),
         "branch": branch,
         "pr_number": gh_pr_for_branch(branch, cwd),
+        "remote_session_id": remote_session_id,
         **usage,
     }
 

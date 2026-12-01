@@ -17,6 +17,7 @@ create table if not exists public.cc_token_usage (
   turns integer not null
 );
 alter table public.cc_token_usage add column if not exists pr_number text;
+alter table public.cc_token_usage add column if not exists remote_session_id text;
 
 create index if not exists cc_token_usage_session_idx
   on public.cc_token_usage (session_id, created_at desc);
