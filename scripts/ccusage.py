@@ -151,29 +151,35 @@ def load_sessions(since=None, until=None):
     return list(latest.values())
 
 
+def supabase_get(path):
+    """All rows of a PostgREST GET. `path` is what follows /rest/v1/, query included.
+    Needs CC_USAGE_SUPABASE_URL and CC_USAGE_SUPABASE_SECRET_KEY; raises on any error."""
+    url = os.environ.get("CC_USAGE_SUPABASE_URL", "").rstrip("/")
+    key = os.environ.get("CC_USAGE_SUPABASE_SECRET_KEY", "")
+    sep = "&" if "?" in path else "?"
+    # shortcut: pages of 1000 = Supabase's default max-rows; lower that setting and rows go missing.
+    page, rows = 1000, []
+    while True:
+        req = urllib.request.Request(
+            f"{url}/rest/v1/{path}{sep}limit={page}&offset={len(rows)}",
+            headers={"apikey": key},
+        )
+        with urllib.request.urlopen(req, timeout=10) as r:
+            batch = json.load(r)
+        rows += batch
+        if len(batch) < page:
+            return rows
+
+
 def load_cloud_sessions():
     """Latest row per session from the Supabase view cc_usage_sessions. Needs
     CC_USAGE_SUPABASE_URL and CC_USAGE_SUPABASE_SECRET_KEY (keep the secret key on
     your own machine only). Returns (rows, error): ([], None) when not configured,
     ([], message) on failure so callers can still show local data."""
-    url = os.environ.get("CC_USAGE_SUPABASE_URL", "").rstrip("/")
-    key = os.environ.get("CC_USAGE_SUPABASE_SECRET_KEY", "")
-    if not (url and key):
+    if not (os.environ.get("CC_USAGE_SUPABASE_URL") and os.environ.get("CC_USAGE_SUPABASE_SECRET_KEY")):
         return [], None
-    # shortcut: pages of 1000 = Supabase's default max-rows; lower that setting and rows go missing.
-    page, rows = 1000, []
     try:
-        while True:
-            req = urllib.request.Request(
-                f"{url}/rest/v1/cc_usage_sessions?select=*&order=created_at.desc"
-                f"&limit={page}&offset={len(rows)}",
-                headers={"apikey": key},
-            )
-            with urllib.request.urlopen(req, timeout=10) as r:
-                batch = json.load(r)
-            rows += batch
-            if len(batch) < page:
-                return rows, None
+        return supabase_get("cc_usage_sessions?select=*&order=created_at.desc"), None
     except Exception as e:
         return [], f"cloud sessions unavailable: {e}"
 
@@ -202,8 +208,8 @@ def repo_from_cwd(cwd):
     return repo
 
 
-def _row(session_id, cwd, branch, pr_number, timestamp_utc, source, repo, usage):
-    return {"session_id": session_id, "branch": branch or "", "pr_number": pr_number or "",
+def _row(session_id, cwd, branch, pr_number, timestamp_utc, source, repo, usage, remote_session_id=""):
+    return {"session_id": session_id, "remote_session_id": remote_session_id or "", "branch": branch or "", "pr_number": pr_number or "",
             "timestamp_utc": timestamp_utc or "", "cwd": cwd or "", "source": source,
             "repo": repo if repo is not None else repo_from_cwd(cwd or ""),
             **{k: usage.get(k) or 0 for k in TOKEN_KEYS}}
@@ -223,7 +229,8 @@ def build_report(by="pr", since=None, until=None):
     for r in cloud:
         rows[r["session_id"]] = _row(r["session_id"], r.get("cwd"), r.get("branch"),
                                      r.get("pr_number"), r.get("created_at"),
-                                     r.get("source") or "cloud", r.get("repo") or "", r)
+                                     r.get("source") or "cloud", r.get("repo") or "", r,
+                                     r.get("remote_session_id"))
 
     scanned = scan_transcripts()
     csv_rows = {s["session_id"]: s for s in load_sessions()}

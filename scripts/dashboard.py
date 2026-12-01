@@ -21,6 +21,7 @@ from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ccusage
+import quality_data
 
 VENDOR_CHART_JS = pathlib.Path(__file__).resolve().parent.parent / "vendor" / "chart.umd.min.js"
 
@@ -362,6 +363,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(err)
+        elif parsed.path == "/api/quality":
+            try:
+                data, error = quality_data.load_quality()
+            except Exception as e:  # never let quality break the dashboard
+                data, error = None, f"quality data unavailable: {e}"
+            body = json.dumps({"configured": data is not None or error is not None,
+                               "error": error, **(data or {})}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         else:
             self.send_response(404)
             self.end_headers()
