@@ -57,6 +57,26 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("PARSE FAILURE", err)
 
+    def test_moved_fields_exit_2(self):
+        def renamed(e):
+            k = trace.kind_of(e)
+            e[k]["renamed"] = e[k].pop("internal_anthropic_catchall")
+
+        def no_message(e):
+            trace.body_of(e, trace.kind_of(e)).pop("message", None)
+
+        def user_only(e):
+            if "user" in e:
+                renamed(e)
+        for change in (renamed, no_message, user_only):
+            data = trace.load(P1)["data"]
+            for e in data:
+                change(e)
+            with tempfile.TemporaryDirectory() as t:
+                rc, _, err = run_cli("stats", page_file(t, data))
+            self.assertEqual(rc, 2, change.__name__)
+            self.assertIn("PARSE FAILURE", err)
+
     def test_empty_session_is_not_a_failure(self):
         with tempfile.TemporaryDirectory() as t:
             rc, out, _ = run_cli("stats", page_file(t, []))

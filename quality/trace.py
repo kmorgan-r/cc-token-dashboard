@@ -40,6 +40,13 @@ def body_of(ev, kind):
     return ev[kind].get("internal_anthropic_catchall", ev[kind])
 
 
+def has_payload(body, kind):
+    """False when the event's fields moved: list_events with kinds keeps such events anyway."""
+    if kind == "result":
+        return "num_turns" in body or "total_cost_usd" in body
+    return isinstance(body.get("message"), dict)
+
+
 def events(pages):
     seen, evs = set(), []
     for d in pages:
@@ -112,8 +119,10 @@ def stats(evs):
         kind = kind_of(e)
         if not kind:
             continue
-        s["parsed"] += 1
         body = body_of(e, kind)
+        if not has_payload(body, kind):
+            continue
+        s["parsed"] += 1
         bl = blocks(body.get("message") or {})
         s["tool_calls"] += sum(b.get("type") == "tool_use" for b in bl)
         s["tool_errors"] += sum(b.get("type") == "tool_result" and bool(b.get("is_error")) for b in bl)
@@ -142,9 +151,11 @@ def main(argv):
         return 0
     evs = events(pages)
     st = stats(evs)
-    if st["events"] > 0 and st["parsed"] == 0:
-        print("PARSE FAILURE: %d events, 0 parsed - session API format may have changed" % st["events"],
-              file=sys.stderr)
+    seen = {kind_of(e) for e in evs} - {None}
+    lost = sorted(k for k in seen if not any(kind_of(e) == k and has_payload(body_of(e, k), k) for e in evs))
+    if evs and (st["parsed"] == 0 or lost):  # e.g. no parseable user events would mean 0 user turns
+        print("PARSE FAILURE: %d events, %d parsed%s - session API format may have changed"
+              % (st["events"], st["parsed"], "".join(", no %s event parsed" % k for k in lost)), file=sys.stderr)
         return 2
     if mode == "stats":
         print(json.dumps(st))

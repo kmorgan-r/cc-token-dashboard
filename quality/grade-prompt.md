@@ -58,7 +58,8 @@ python3 -I "$Q/quality/store.py" keys > "$W/keys.json"
    `has_more` is true and the page's last row has `created_at` ≥ `LOW`, call it again with
    `after_id` = that page's `last_id`.
 2. Keep a row only when all of these hold:
-   - `status_bucket` does not end in `_WORKING` or `_BLOCKED`;
+   - `status_bucket` is not working or blocked, in either spelling (e.g. `working` or
+     `SESSION_STATUS_BUCKET_WORKING`);
    - `updated_at` < `NOW` − 2 hours;
    - `title` does not start with `cc-quality:`;
    - `created_at` ≥ `LOW`;
@@ -91,15 +92,18 @@ has rows, `DONE` < `CAP` and `SENT` < `CEIL`:
    `EMPTY`, `PARSE_FAILURE` or `INVALID`:
    - `OK ...`: the grade is in `<OUT>/grade.json` (use that path, not one from the reply).
    - `EMPTY`: skip the session.
-   - `PARSE_FAILURE ...`: a parse failure.
+   - `PARSE_FAILURE ...`: check it. Run
+     `python3 -I "$Q/quality/trace.py" stats "<OUT>"/pages/*.txt`. It prints only counts,
+     so this is not reading the pages. Exit 2: a parse failure. Any other exit: an invalid
+     grade.
    - `INVALID ...`, or no such line: an invalid grade.
 4. Do step 4 for this batch before the next batch.
 
 ## 4. Store (after each batch)
 
-1. If any reply in the batch was `PARSE_FAILURE`: store nothing from this batch, dispatch no
-   more, and go to step 5. The final message starts `FAILED: parse` (the session API format
-   may have changed).
+1. If any session in the batch is a parse failure: store nothing from this batch, dispatch
+   no more, and go to step 5. The final message starts `FAILED: parse` (the session API
+   format may have changed).
 2. Otherwise, for each `OK` row, run these checks. If either exits nonzero, the grade is
    invalid: do not store it, and go on with the next row.
    - `python3 -I "$Q/quality/store.py" check "<OUT>/grade.json"`
@@ -115,10 +119,11 @@ has rows, `DONE` < `CAP` and `SENT` < `CEIL`:
 
 The final message starts with the first of these that applies: `FAILED: setup`,
 `FAILED: store`, `FAILED: parse`, `FAILED: invalid` (nothing graded, at least one invalid),
-`OK`. Then give:
+`FAILED: empty` (nothing graded, at least 3 sessions replied `EMPTY`: the session API may
+have changed, or events expired), `OK`. Then give:
 
 - the counts: graded (stored, or checked in `DRY RUN`), empty, invalid, failed (every other
-  dispatched session: `PARSE_FAILURE`, and `OK` grades left unstored by a stop), and still
+  dispatched session: parse failures, and `OK` grades left unstored by a stop), and still
   waiting (rows left in `QUEUE`, never dispatched);
 - one line per invalid or failed session: its id and the error;
 - in `DRY RUN`: that nothing was written, and whether `{}` and `[]` replaced `graded` and
