@@ -130,7 +130,9 @@ Created: {CREATED_AT}   Updated: {UPDATED_AT}   Parent session: {PARENT}
 Repo root: {Q}
 Known pattern keys (JSON): {KNOWN_KEYS}
 
-Any nonzero exit from trace.py, in any step: reply `PARSE_FAILURE <first error line>` and stop.
+trace.py, in any step: exit 2 (the session API format changed) → reply
+`PARSE_FAILURE <first error line>` and stop. Any other nonzero exit (for example a bad page
+copy) → reply `INVALID trace <last error line>` and stop.
 
 1. Read {Q}/quality/rubric.md in full.
 2. Fetch the events. Run `mkdir -p {OUT}/pages`. Then, for N = 1, 2, ... up to 20:
