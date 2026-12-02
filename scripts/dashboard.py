@@ -130,7 +130,7 @@ HTML = r"""<!DOCTYPE html>
 </section>
 
 <script>
-let chart, qChart, Q = null;
+let chart, qChart, Q = null, loadSeq = 0;
 
 // Cloud rows come from Supabase, where anyone holding the publishable key can insert: escape everything.
 function esc(v) {
@@ -217,6 +217,7 @@ async function load() {
   const params = new URLSearchParams({ by });
   if (since) params.set('since', since);
   if (until) params.set('until', until);
+  const seq = ++loadSeq;
   const qPromise = loadQuality();
   let d;
   try {
@@ -229,10 +230,10 @@ async function load() {
   } catch (e) {
     status.textContent = 'Error: ' + e.message;
     btn.disabled = false;
-    await qPromise;
     return;
   }
-  Q = await qPromise;
+  // Tokens render now; Eff./Hidden fill in when quality arrives (unless a newer load started).
+  qPromise.then(q => { Q = q; if (seq === loadSeq) renderSessions(d); });
   const rangeLabel = (d.since || d.until)
     ? `${d.since || 'start'} → ${d.until || 'now'}`
     : 'all time';
@@ -305,6 +306,10 @@ async function load() {
     </tr>
   `).join('');
 
+  renderSessions(d);
+}
+
+function renderSessions(d) {
   const top50 = [...d.sessions].sort((a, b) => b.total - a.total).slice(0, 50);
   document.querySelector('#sessionsTable tbody').innerHTML = top50.map(s => `
     <tr>
