@@ -21,6 +21,7 @@ from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ccusage
+import quality_data
 
 VENDOR_CHART_JS = pathlib.Path(__file__).resolve().parent.parent / "vendor" / "chart.umd.min.js"
 
@@ -63,6 +64,12 @@ HTML = r"""<!DOCTYPE html>
   code { font: 12px/1 'SF Mono', Consolas, monospace; color: #d2a8ff; }
   .pill { display: inline-block; background: #1f6feb22; color: #58a6ff; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
   #status { margin-left: auto; font-size: 12px; }
+  #qStatus { margin: 0 0 10px; color: #d29922; font-size: 13px; }
+  .q-box { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+  .q-box h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+  .q-box pre { background: #0d1117; border: 1px solid #21262d; border-radius: 6px; padding: 10px; margin: 8px 0; overflow-x: auto; font: 12px/1.4 'SF Mono', Consolas, monospace; white-space: pre-wrap; }
+  .q-box button { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+  .q-box a, td a { color: #58a6ff; }
 </style>
 </head>
 <body>
@@ -102,13 +109,28 @@ HTML = r"""<!DOCTYPE html>
 <section>
   <h2>Top Sessions (by total tokens)</h2>
   <table id="sessionsTable">
-    <thead><tr><th>Session</th><th>Source</th><th>Directory</th><th>Repo</th><th>Branch</th><th>PR</th><th>Date (UTC)</th><th class="num">Turns</th><th class="num">Input</th><th class="num">Cache Read</th><th class="num">Total</th></tr></thead>
+    <thead><tr><th>Session</th><th>Source</th><th>Directory</th><th>Repo</th><th>Branch</th><th>PR</th><th>Date (UTC)</th><th class="num">Turns</th><th class="num">Input</th><th class="num">Cache Read</th><th class="num">Total</th><th class="num">Eff.</th><th class="num">Hidden</th></tr></thead>
     <tbody></tbody>
   </table>
 </section>
+<section id="quality" hidden>
+  <h2>Quality</h2>
+  <div id="qStatus" hidden></div>
+  <div id="qBody">
+    <div class="q-box"><canvas id="qualityChart" style="max-height:300px"></canvas></div>
+    <div class="q-box"><h3>Recurring patterns</h3>
+      <table id="patternsTable">
+        <thead><tr><th>Pattern</th><th>Target</th><th class="num">Last 4 wk</th><th>Status</th><th class="num">Before</th><th class="num">After</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="q-box"><h3>Open proposals</h3><div id="proposals"></div></div>
+    <div class="q-box"><h3>Weekly note</h3><pre id="note" style="white-space:pre-wrap"></pre></div>
+  </div>
+</section>
 
 <script>
-let chart;
+let chart, qChart, Q = null, loadSeq = 0;
 
 // Cloud rows come from Supabase, where anyone holding the publishable key can insert: escape everything.
 function esc(v) {
@@ -195,6 +217,8 @@ async function load() {
   const params = new URLSearchParams({ by });
   if (since) params.set('since', since);
   if (until) params.set('until', until);
+  const seq = ++loadSeq;
+  const qPromise = loadQuality();
   let d;
   try {
     const r = await fetch('/api/report?' + params.toString());
@@ -208,6 +232,8 @@ async function load() {
     btn.disabled = false;
     return;
   }
+  // Tokens render now; Eff./Hidden fill in when quality arrives (unless a newer load started).
+  qPromise.then(q => { Q = q; if (seq === loadSeq) renderSessions(d); });
   const rangeLabel = (d.since || d.until)
     ? `${d.since || 'start'} → ${d.until || 'now'}`
     : 'all time';
@@ -280,6 +306,10 @@ async function load() {
     </tr>
   `).join('');
 
+  renderSessions(d);
+}
+
+function renderSessions(d) {
   const top50 = [...d.sessions].sort((a, b) => b.total - a.total).slice(0, 50);
   document.querySelector('#sessionsTable tbody').innerHTML = top50.map(s => `
     <tr>
@@ -294,8 +324,130 @@ async function load() {
       <td class="num">${fmtTokens(s.input)}</td>
       <td class="num">${fmtTokens(s.cache_read)}</td>
       <td class="num"><b>${fmtTokens(s.total)}</b></td>
+      ${gradeCells(s)}
     </tr>
   `).join('');
+}
+
+function r2(v) { const n = Number(v); return v == null || isNaN(n) ? '-' : String(Math.round(n * 100) / 100); }
+function gradeCells(s) {
+  const g = Q && Q.grades && (Q.grades[s.session_id] || (s.remote_session_id && Q.grades[s.remote_session_id]));
+  if (!g) return '<td class="num muted">-</td><td class="num muted">-</td>';
+  const e = Number(g.efficiency);
+  return `<td class="num">${g.efficiency == null || isNaN(e) ? '-' : esc(e.toFixed(1))}</td><td class="num">${esc(g.hidden_workarounds ?? '-')}</td>`;
+}
+
+// Quality never blocks the token view: any failure becomes a warning in the Quality section.
+async function loadQuality() {
+  const sec = document.getElementById('quality');
+  let q = null, msg = null;
+  try {
+    const r = await fetch('/api/quality');
+    q = await r.json();
+    if (q.error) msg = q.error;
+  } catch (e) {
+    msg = 'quality data unavailable: ' + e.message;
+  }
+  try {
+    renderQuality(q, msg);
+  } catch (e) {
+    msg = 'quality render failed: ' + e.message;
+    q = null;
+    sec.hidden = false;
+    document.getElementById('qBody').hidden = true;
+    const st = document.getElementById('qStatus');
+    st.hidden = false;
+    st.textContent = msg;
+  }
+  return q && !q.error && q.configured ? q : null;
+}
+
+function renderQuality(q, msg) {
+  const sec = document.getElementById('quality');
+  const st = document.getElementById('qStatus');
+  const body = document.getElementById('qBody');
+  if (qChart) { qChart.destroy(); qChart = null; }
+  if (q && !q.error && !q.configured) { sec.hidden = true; return; }
+  sec.hidden = false;
+  st.hidden = !msg;
+  st.textContent = msg ? '⚠ ' + msg : '';
+  body.hidden = !!msg || !q;
+  if (body.hidden) return;
+
+  const weekly = q.weekly || [];
+  const labels = weekly.map(w => String(w.week));
+  const line = (label, key, color, axis) => ({ label, data: weekly.map(w => w[key] == null ? null : Number(w[key])),
+    borderColor: color, backgroundColor: color, yAxisID: axis, tension: 0.2 });
+  const markers = (q.applied || []).map(a => ({ week: String(a.week), title: String(a.title ?? '') }));
+  const markerPlugin = { id: 'appliedMarkers', afterDraw(c) {
+    const x = c.scales.x, ctx = c.ctx;
+    ctx.save(); ctx.setLineDash([5, 4]); ctx.strokeStyle = '#d29922'; ctx.fillStyle = '#d29922'; ctx.font = '11px sans-serif';
+    markers.forEach(m => {
+      const i = labels.indexOf(m.week);
+      if (i < 0) return;
+      const px = x.getPixelForValue(i);
+      ctx.beginPath(); ctx.moveTo(px, c.chartArea.top); ctx.lineTo(px, c.chartArea.bottom); ctx.stroke();
+      const left = px > c.chartArea.right - 70;
+      ctx.textAlign = left ? 'right' : 'left';
+      ctx.fillText('fix applied', px + (left ? -4 : 4), c.chartArea.top + 10);
+    });
+    ctx.restore();
+  } };
+  const tick = { color: '#7d8590' }, grid = { color: '#21262d' };
+  qChart = new Chart(document.getElementById('qualityChart'), {
+    type: 'line',
+    data: { labels, datasets: [
+      line('Efficiency', 'mean_efficiency', '#58a6ff', 'y'),
+      line('Pass rate', 'pass_rate', '#3fb950', 'y'),
+      line('Hidden / session', 'hidden_per_session', '#f78166', 'y'),
+      line('Corrections / session', 'corrections_per_session', '#d2a8ff', 'y'),
+      line('Tokens / session', 'tokens_per_session', '#ffa657', 'y1'),
+    ] },
+    options: {
+      responsive: true,
+      scales: {
+        x: { ticks: tick, grid },
+        y: { min: 0, suggestedMax: 1, ticks: tick, grid },
+        y1: { position: 'right', ticks: { ...tick, callback: v => fmtTokens(v) }, grid: { drawOnChartArea: false } },
+      },
+      plugins: {
+        legend: { labels: { color: '#e6edf3', boxWidth: 14, font: { size: 11 } } },
+        title: { display: true, text: 'Weekly quality trend', color: '#e6edf3' },
+        tooltip: { callbacks: {
+          label: c => ` ${c.dataset.label}: ${c.dataset.yAxisID === 'y1' ? fmtTokens(c.parsed.y) : r2(c.parsed.y)}`,
+          footer: items => items.length ? 'n = ' + (weekly[items[0].dataIndex].graded ?? '-') : '',
+        } },
+      },
+    },
+    plugins: [markerPlugin],
+  });
+
+  const ba = x => x ? `${esc(x.sessions)}/${esc(x.graded)}` : '<span class="muted">-</span>';
+  document.querySelector('#patternsTable tbody').innerHTML = (q.patterns || []).map(p => `
+    <tr>
+      <td>${esc(p.pattern_key)}</td>
+      <td>${esc(p.target || p.fix_target)}</td>
+      <td class="num">${esc(p.recent)}</td>
+      <td><span class="pill">${esc(p.status)}</span></td>
+      <td class="num">${ba(p.before)}</td>
+      <td class="num">${ba(p.after)}</td>
+    </tr>`).join('') || '<tr><td colspan="6" class="muted">No patterns yet</td></tr>';
+
+  const props = q.proposals || [];
+  document.getElementById('proposals').innerHTML = props.map((p, i) => {
+    const url = String(p.pr_url || '');
+    const link = !url ? '' : url.startsWith('https://github.com/')
+      ? ` &middot; <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>` : ` &middot; ${esc(url)}`;
+    return `<div style="margin-bottom:12px"><b>${esc(p.title)}</b> <span class="muted">${esc(p.target)}</span> <span class="pill">${esc(p.status)}</span>${link}
+      <pre>${esc(p.proposed_change)}</pre><button data-i="${i}">Copy</button></div>`;
+  }).join('') || '<span class="muted">None open</span>';
+  document.querySelectorAll('#proposals button').forEach(b => b.addEventListener('click', () => {
+    navigator.clipboard.writeText(String(props[+b.dataset.i].proposed_change ?? ''));
+    b.textContent = 'Copied';
+  }));
+
+  const n = q.note;
+  document.getElementById('note').textContent = n ? `Week ${n.week}\n\n${n.summary_md ?? ''}` : 'No weekly note yet';
 }
 
 document.getElementById('refresh').addEventListener('click', load);
@@ -362,6 +514,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(err)
+        elif parsed.path == "/api/quality":
+            try:
+                data, error = quality_data.load_quality()
+            except Exception as e:  # never let quality break the dashboard
+                data, error = None, f"quality data unavailable: {e}"
+            body = json.dumps({"configured": data is not None or error is not None,
+                               "error": error, **(data or {})}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         else:
             self.send_response(404)
             self.end_headers()

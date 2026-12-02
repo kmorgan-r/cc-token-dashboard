@@ -47,6 +47,44 @@ Set these on **your own machine only** — never in a cloud environment, because
 
 `/token-dashboard` and `scripts/report.py` then merge the latest row of every cloud session (the `cc_usage_sessions` view) with your local transcripts; the Source column says which is which. If Supabase is unreachable, local data still shows with a warning. You can also browse `cc_usage_by_repo` in the Supabase table editor.
 
+## Session quality grading (cloud)
+
+A daily scheduled cloud session grades every finished, ungraded cloud session from the last 28 days (not before the backfill floor, 2026-11-17), oldest first, up to 15 a day (`quality/grade-prompt.md`). A weekly one finds recurring problems and proposes environment changes or opens PRs (`quality/improve-prompt.md`). Results land in the tables from `supabase/cc_session_quality.sql`; the local dashboard shows them in a **Quality** view once `CC_USAGE_SUPABASE_SECRET_KEY` is set on your machine.
+
+Setup:
+
+1. In the Supabase SQL editor run `supabase/cc_token_usage.sql`, then `supabase/cc_session_quality.sql`. Re-run both after each upgrade. Run the token SQL before cloud sessions get a plugin version with grading: it adds the `remote_session_id` column that the hook now sends. Until that column exists, the hook uploads its rows without the field.
+2. Create a separate grader environment:
+   - Allowed host: only the Supabase project host (`<project-ref>.supabase.co`).
+   - Network secret: the project's **secret** key for that host, header `apikey`, no prefix. Never an env var.
+   - Env vars: `CC_USAGE_SUPABASE_URL`, `CC_USAGE_SUPABASE_KEY` (publishable, so the hook records grader cost), and optionally `CC_QUALITY_SKILL_REPOS` (comma-separated `owner/repo` list the weekly run may search for skills to improve).
+   - Setup script: the two plugin-install lines from "Cloud sessions" above.
+3. Create two scheduled tasks in that environment, both with `connectors: []`, time zone America/New_York. Each prompt is one line:
+   - daily grade at 02:17: `Follow quality/grade-prompt.md from github.com/kmorgan-r/cc-token-dashboard (default branch).`
+   - weekly improve on Monday at 03:47: `Follow quality/improve-prompt.md from github.com/kmorgan-r/cc-token-dashboard (default branch).`
+4. Turn on run notifications for both tasks. A run that fails still ends normally, with a report that starts `FAILED:`, so you only see it if you are notified.
+
+Optional extra text after the prompt line:
+
+- `SMOKE` grades at most 2 sessions (daily task only).
+- `DRY RUN` writes nothing and reports what it would do.
+- `Grader model: <name>` picks the model for the grading subagents (daily task only).
+
+Before their first real runs, try `SMOKE` with `DRY RUN` on the daily task, and `DRY RUN` on the weekly task.
+
+### Marking proposals
+
+Weekly runs store environment proposals in `cc_improvement_proposals`. After you act, open it in the Supabase table editor and set `status` together with its date:
+
+- `applied` and `applied_at`
+- `rejected` and `rejected_at` (optionally `suppress_until`, the date before which the pattern is not proposed again)
+
+If you leave a date out, the next weekly run fills it: `applied_at` with the run time, `suppress_until` with the rejection date plus 56 days.
+
+### Cost
+
+Grading is an LLM run per session (roughly 85k tokens each in the design trial), capped at 15 sessions per day. Grader sessions report their own usage like any other, so the real cost shows in the dashboard from week one.
+
 ## Status line
 
 Run `/token-statusline` once. It points `statusLine` in `~/.claude/settings.json` at `scripts/statusline.py`, which prints e.g.

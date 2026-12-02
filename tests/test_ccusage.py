@@ -191,6 +191,7 @@ class LiveTranscriptTests(unittest.TestCase):
     def test_report_merges_cloud_csv_and_live_without_double_counting(self):
         cloud_row = {"session_id": "ses-cloud", "source": "cloud", "cwd": "/home/user/x",
                      "repo": "alice/x", "branch": "b", "pr_number": "3",
+                     "remote_session_id": "session_X",
                      "created_at": "2026-05-01T12:00:00+00:00", "input": 5, "output": 0,
                      "cache_read": 0, "cache_create": 0, "total": 5, "turns": 1}
         stale = dict(cloud_row, session_id="ses-live", total=1, source="local")
@@ -200,6 +201,8 @@ class LiveTranscriptTests(unittest.TestCase):
         self.assertEqual(set(by_id), {"ses-live", "ses-csv", "ses-cloud"})
         self.assertEqual((by_id["ses-live"]["total"], by_id["ses-live"]["pr_number"]), (1110, "7"))
         self.assertEqual((by_id["ses-cloud"]["source"], by_id["ses-cloud"]["repo"]), ("cloud", "alice/x"))
+        self.assertEqual(by_id["ses-cloud"]["remote_session_id"], "session_X")
+        self.assertEqual(by_id["ses-csv"]["remote_session_id"], "")
         self.assertEqual(report["totals"]["total"], 1110 + 1230 + 5)
         self.assertEqual({g["key"] for g in report["groups"]}, {"alice/a", "alice/x", "(no remote) b"})
 

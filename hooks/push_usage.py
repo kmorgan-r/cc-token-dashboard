@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import sys
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts"))
@@ -25,6 +26,9 @@ def build_row(payload):
         return None
     cwd = payload.get("cwd") or os.getcwd()
     branch = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd)
+    # cse_<suffix> in the env maps to session_<suffix>, the id the cloud grading joins on.
+    rsid = os.environ.get("CLAUDE_CODE_REMOTE_SESSION_ID", "")
+    remote_session_id = "session_" + rsid[len("cse_"):] if rsid.startswith("cse_") else ""
     return {
         "session_id": session_id,
         "source": "cloud" if os.environ.get("CLAUDE_CODE_REMOTE") else "local",
@@ -32,8 +36,20 @@ def build_row(payload):
         "repo": ccusage.repo_from_cwd(cwd),
         "branch": branch,
         "pr_number": gh_pr_for_branch(branch, cwd),
+        "remote_session_id": remote_session_id,
         **usage,
     }
+
+
+def post(url, key, row):
+    req = urllib.request.Request(
+        f"{url}/rest/v1/cc_token_usage",
+        data=json.dumps(row).encode("utf-8"),
+        method="POST",
+        headers={"apikey": key, "Content-Type": "application/json",
+                 "Prefer": "return=minimal"},
+    )
+    urllib.request.urlopen(req, timeout=5).close()
 
 
 def main():
@@ -45,14 +61,16 @@ def main():
         row = build_row(json.load(sys.stdin))
         if row is None:
             return
-        req = urllib.request.Request(
-            f"{url}/rest/v1/cc_token_usage",
-            data=json.dumps(row).encode("utf-8"),
-            method="POST",
-            headers={"apikey": key, "Content-Type": "application/json",
-                     "Prefer": "return=minimal"},
-        )
-        urllib.request.urlopen(req, timeout=5).close()
+        try:
+            post(url, key, row)
+        except urllib.error.HTTPError as e:
+            if e.code != 400 or b"remote_session_id" not in e.read():
+                raise
+            # Table not migrated yet (no remote_session_id column): still keep the token row.
+            print("cc-token-dashboard: cc_token_usage has no remote_session_id column; "
+                  "re-run supabase/cc_token_usage.sql", file=sys.stderr)
+            row.pop("remote_session_id", None)
+            post(url, key, row)
     except Exception:
         pass
 
