@@ -64,9 +64,11 @@ def main():
         try:
             post(url, key, row)
         except urllib.error.HTTPError as e:
-            if e.code != 400:
+            if e.code != 400 or b"remote_session_id" not in e.read():
                 raise
             # Table not migrated yet (no remote_session_id column): still keep the token row.
+            print("cc-token-dashboard: cc_token_usage has no remote_session_id column; "
+                  "re-run supabase/cc_token_usage.sql", file=sys.stderr)
             row.pop("remote_session_id", None)
             post(url, key, row)
     except Exception:

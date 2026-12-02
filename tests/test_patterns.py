@@ -73,6 +73,12 @@ class T(unittest.TestCase):
         self.assertEqual(len(patterns.candidates(
             TWO, [p(K, "rejected", suppress_until=NOW - timedelta(days=1))], NOW)), 1)
 
+    def test_rejected_without_suppress_until_defaults_to_56_days(self):
+        rej = lambda days_ago: dict(p(K, "rejected"), rejected_at=iso(NOW - timedelta(days=days_ago)))
+        self.assertEqual(patterns.candidates(TWO, [rej(55)], NOW), [])
+        self.assertEqual(len(patterns.candidates(TWO, [rej(57)], NOW)), 1)
+        self.assertEqual(patterns.candidates(TWO, [p(K, "rejected")], NOW), [])  # no dates at all
+
     def test_latest_proposal_wins(self):
         old = p(K, "proposed", id=1, created_at=NOW - timedelta(days=90))
         new = p(K, "rejected", id=2, created_at=NOW - timedelta(days=30),

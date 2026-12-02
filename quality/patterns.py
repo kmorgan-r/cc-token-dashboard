@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 UTC = timezone.utc
 WINDOW = timedelta(days=28)
 RECUR = timedelta(days=21)
+SUPPRESS = timedelta(days=56)  # same as the weekly run's suppress_until fill-in
 MIN_SESSIONS = 2
 _TS = re.compile(r"^(.*?[T ]\d\d:\d\d:\d\d)(?:\.(\d+))?(.*)$")
 _EPOCH = datetime.min.replace(tzinfo=UTC)
@@ -96,8 +97,8 @@ def candidates(grades, proposals, now, aliases=None):
             if st in ("proposed", "pr_open", "not_working"):
                 continue
             if st == "rejected":
-                su = _ts(pr.get("suppress_until"))
-                if su and su > now:
+                su = _ts(pr.get("suppress_until")) or (_ts(pr.get("rejected_at")) or now) + SUPPRESS
+                if su > now:
                     continue
             elif st == "applied":
                 t = _ts(pr.get("applied_at")) or _ts(pr.get("created_at"))

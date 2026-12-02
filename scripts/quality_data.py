@@ -5,7 +5,7 @@ import sys
 from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "quality"))
+sys.path.append(str(ROOT / "quality"))  # appended: quality/trace.py must not shadow stdlib trace
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import ccusage
@@ -23,12 +23,12 @@ def load_quality(now=None):
     now = now or datetime.now(timezone.utc)
     try:
         # shortcut: newest rubric is picked client-side from all grades; filter server-side if the table grows large.
-        all_grades = ccusage.supabase_get(f"cc_session_grades?select={GRADE_COLS}&order=graded_at.desc")
+        all_grades = ccusage.supabase_get(f"cc_session_grades?select={GRADE_COLS}&order=graded_at.desc,id")
         rubric = max(all_grades, key=lambda g: patterns.parse_ts(g["graded_at"]))["rubric_version"] if all_grades else None
         grades = [g for g in all_grades if g["rubric_version"] == rubric]
-        weekly = sorted((w for w in ccusage.supabase_get("cc_quality_weekly?select=*&order=week")
+        weekly = sorted((w for w in ccusage.supabase_get("cc_quality_weekly?select=*&order=week,rubric_version")
                          if w.get("rubric_version") == rubric), key=lambda w: w["week"])
-        props = ccusage.supabase_get("cc_improvement_proposals?select=*&order=created_at")
+        props = ccusage.supabase_get("cc_improvement_proposals?select=*&order=created_at,id")
         reports = ccusage.supabase_get("cc_quality_reports?select=*&order=week.desc")
         by_id = {}
         for g in grades:

@@ -192,6 +192,8 @@ def validate_patch(p):
             out[k] = _ts(p[k], k)
     if not out:
         raise ValueError("patch: empty")
+    if out.get("status") == "rejected" and "suppress_until" not in out:
+        raise ValueError("patch: status rejected needs suppress_until")
     return out
 
 
@@ -210,7 +212,10 @@ def request(method, path, body=None, prefer=""):
             raw = r.read()
     except urllib.error.HTTPError as e:
         raise RuntimeError("HTTP %s: %s" % (e.code, e.read().decode("utf-8", "replace")[:300]))
-    return json.loads(raw) if raw.strip() else None
+    try:
+        return json.loads(raw) if raw.strip() else None
+    except ValueError:  # JSONDecodeError is a ValueError, which main() reports as bad input
+        raise RuntimeError("store returned non-JSON: %r" % raw[:100])
 
 
 def get_all(path):
@@ -249,7 +254,8 @@ def _cmd(argv):
     if cmd in ("keys", "findings"):
         days = int(_arg(a, "--days", WINDOW_DAYS))
         rows = get_all("cc_session_grades?select=remote_session_id,session_created_at,repo,findings"
-                       "&session_created_at=gte.%s&order=session_created_at.asc,remote_session_id.asc" % _cutoff(days))
+                       "&rubric_version=eq.%s&session_created_at=gte.%s&order=session_created_at.asc,remote_session_id.asc"
+                       % (RUBRICS[-1], _cutoff(days)))
         if cmd == "findings":
             return json.dumps(rows)
         seen = {}
@@ -260,7 +266,8 @@ def _cmd(argv):
                                  key=lambda x: (-x["sessions"], x["pattern_key"])))
     if cmd == "candidates":
         grades = get_all("cc_session_grades?select=remote_session_id,session_created_at,findings"
-                         "&session_created_at=gte.%s&order=remote_session_id.asc" % _cutoff(WINDOW_DAYS))
+                         "&rubric_version=eq.%s&session_created_at=gte.%s&order=remote_session_id.asc"
+                         % (RUBRICS[-1], _cutoff(WINDOW_DAYS)))
         props = get_all("cc_improvement_proposals?select=*&order=id.asc")
         aliases = _load(_arg(a, "--aliases", "")) if "--aliases" in a else None
         return json.dumps(patterns.candidates(grades, props, datetime.now(timezone.utc), aliases))

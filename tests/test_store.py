@@ -146,7 +146,9 @@ class Validate(unittest.TestCase):
 
     def test_patch_allows_only_status_fields(self):
         store.validate_patch({"status": "applied", "applied_at": "2026-11-20T10:00:00Z"})
-        for p in ({"title": "x"}, {"status": "nope"}, {"applied_at": "junk"}):
+        store.validate_patch({"status": "rejected", "suppress_until": "2027-01-20T10:00:00Z"})
+        for p in ({"title": "x"}, {"status": "nope"}, {"applied_at": "junk"},
+                  {"status": "rejected", "rejected_at": "2026-11-20T10:00:00Z"}):
             with self.assertRaises(ValueError):
                 store.validate_patch(p)
 
@@ -213,6 +215,16 @@ class Cli(unittest.TestCase):
             for r in reqs:
                 self.assertNotIn("+", r.full_url, argv)
                 self.assertIn("Z", r.full_url) if "session_created_at=gte" in r.full_url else None
+
+    def test_non_json_reply_is_a_store_failure(self):
+        rc, _, err, _ = run(["proposals"], [b"<html>bad gateway</html>"])
+        self.assertEqual(rc, 1)
+        self.assertTrue(err.startswith("error: store returned non-JSON"), err)
+
+    def test_grade_reads_filter_current_rubric(self):
+        for argv in (["findings"], ["keys"], ["candidates"]):
+            _, _, _, reqs = run(argv, [b"[]", b"[]"])
+            self.assertIn("rubric_version=eq.%s&" % store.RUBRICS[-1], reqs[0].full_url, argv)
 
     def test_paging(self):
         page = json.dumps([{"remote_session_id": "session_%d" % i, "graded_through": "t"} for i in range(1000)]).encode()

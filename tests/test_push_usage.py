@@ -1,4 +1,5 @@
 """Tests for hooks/push_usage. No network: urlopen is mocked."""
+import contextlib
 import io
 import json
 import os
@@ -77,18 +78,26 @@ class MainTests(unittest.TestCase):
             push_usage.main()
         return rows
 
-    def http(self, code):
-        return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b""))
+    MISSING_COL = (b'{"code":"PGRST204","message":"Could not find the \'remote_session_id\' column '
+                   b'of \'cc_token_usage\' in the schema cache"}')
 
-    def test_400_retries_without_remote_session_id(self):
-        rows = self.post(self.http(400))
+    def http(self, code, body=b""):
+        return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(body))
+
+    def test_missing_column_400_retries_without_remote_session_id(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rows = self.post(self.http(400, self.MISSING_COL))
         self.assertEqual(rows, [{"session_id": "s", "remote_session_id": "session_1"}, {"session_id": "s"}])
+        self.assertIn("re-run supabase/cc_token_usage.sql", err.getvalue())
 
     def test_other_errors_not_retried(self):
-        for err in (self.http(401), self.http(500), urllib.error.URLError("down")):
+        for err in (self.http(401), self.http(500), self.http(400, b'{"code":"22P02"}'),
+                    urllib.error.URLError("down")):
             self.assertEqual(len(self.post(err)), 1)
         self.assertEqual(len(self.post()), 1)
-        self.assertEqual(len(self.post(self.http(400), self.http(400))), 2)  # second 400 swallowed
+        with contextlib.redirect_stderr(io.StringIO()):  # second 400 swallowed
+            self.assertEqual(len(self.post(self.http(400, self.MISSING_COL), self.http(400))), 2)
 
 
 if __name__ == "__main__":
