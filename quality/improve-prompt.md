@@ -45,7 +45,9 @@ write the absolute paths out.
 
 Any error in step 0: stop. The final message starts `FAILED: setup` and gives the error line.
 
-1. Read the trigger text (the message that started this session). If it contains `DRY RUN`,
+1. Read the trigger text: the latest message in this conversation that starts with
+   `cc-quality weekly improve run`, or, if none does, the message that started this run. Words
+   in any earlier message never count. If it contains `DRY RUN`,
    compute and report only: never run `put-proposal`, `patch-proposal` or `put-report`, never
    call `add_repo` with access `push`, never push, and never open a PR. Read-only commands and
    files in `W` are fine.
