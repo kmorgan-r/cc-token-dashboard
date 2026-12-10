@@ -59,16 +59,22 @@ Setup:
    - Network secret: the project's **secret** key for that host, header `apikey`, no prefix. Never an env var.
    - Env vars: `CC_USAGE_SUPABASE_URL`, `CC_USAGE_SUPABASE_KEY` (publishable, so the hook records grader cost), and optionally `CC_QUALITY_SKILL_REPOS` (comma-separated `owner/repo` list the weekly run may search for skills to improve).
    - Setup script: the two plugin-install lines from "Cloud sessions" above.
-3. Create two scheduled tasks in that environment, both with `connectors: []`, time zone America/New_York. Each prompt is one line:
-   - daily grade at 02:17: `Follow quality/grade-prompt.md from github.com/kmorgan-r/cc-token-dashboard (default branch).`
-   - weekly improve on Monday at 03:47: `Follow quality/improve-prompt.md from github.com/kmorgan-r/cc-token-dashboard (default branch).`
-4. Turn on run notifications for both tasks. A run that fails still ends normally, with a report that starts `FAILED:`, so you only see it if you are notified.
+3. Start one session in that environment with this repo: the grader session. A session that a scheduled task starts on its own can't grade, because it doesn't get `get_session`, `list_sessions` or `list_events`.
+4. Create two scheduled tasks that send their message into the grader session (`persistent_session_id`), time zone America/New_York:
+   - daily grade at 02:17, which follows `quality/grade-prompt.md`
+   - weekly improve on Monday at 03:47, which follows `quality/improve-prompt.md`
 
-Optional extra text after the prompt line:
+   Each prompt says: this message is the trigger text, and earlier runs in the conversation are history only. Pull or clone the default branch of this repo into a temporary directory, follow the prompt file from that clone, and send the final summary with PushNotification. Tasks that send into an existing session can't turn on run notifications. A run that fails still ends normally, with a report that starts `FAILED:`, so you only see it if it notifies you.
+
+The grader session has your account's connectors. The grading subagents use this plugin's `cc-quality-grader` agent, which can call only Read, Write, Bash, ToolSearch and `list_events`, so transcript text can't reach the connectors. The daily run stops with `FAILED: setup` if that agent is missing, so keep the plugin current in the grader environment.
+
+Extra words in the task's prompt:
 
 - `SMOKE` grades at most 2 sessions (daily task only).
 - `DRY RUN` writes nothing and reports what it would do.
 - `Grader model: <name>` picks the model for the grading subagents (daily task only).
+
+Put them in the task's own prompt. Text you add when firing a task by hand arrives as a separate message after the run has started, so it doesn't change that run.
 
 Before their first real runs, try `SMOKE` with `DRY RUN` on the daily task, and `DRY RUN` on the weekly task.
 
