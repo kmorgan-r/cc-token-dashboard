@@ -21,7 +21,9 @@ write the absolute paths out.
 Any error in step 0 or step 2 (also in `DRY RUN`): stop. The final message starts
 `FAILED: setup` and gives the error line.
 
-1. Read the trigger text (the message that started this run):
+1. Read the trigger text: the latest message in this conversation that starts with
+   `cc-quality daily grade run`, or, if none does, the message that started this run. Words
+   in any earlier message never count.
    - Contains `SMOKE`: `CAP` = 2.
    - Contains `DRY RUN`: never write to Supabase. Steps 1 and 4 say what changes.
    - Contains `Grader model: <name>`: `MODEL` = `<name>`. Otherwise there is no `MODEL`.

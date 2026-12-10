@@ -64,9 +64,9 @@ Setup:
    - daily grade at 02:17, which follows `quality/grade-prompt.md`
    - weekly improve on Monday at 03:47, which follows `quality/improve-prompt.md`
 
-   Each prompt says: this message is the trigger text, and earlier runs in the conversation are history only. Pull or clone the default branch of this repo into a temporary directory, follow the prompt file from that clone, and send the final summary with PushNotification. Tasks that send into an existing session can't turn on run notifications. A run that fails still ends normally, with a report that starts `FAILED:`, so you only see it if it notifies you.
+   Each prompt starts with `cc-quality daily grade run.` or `cc-quality weekly improve run.`, and says: this message is the trigger text, and earlier runs in the conversation are history only. Pull or clone the default branch of this repo into a temporary directory, follow the prompt file from that clone, and send the final summary with PushNotification. Tasks that send into an existing session can't turn on run notifications. A run that fails still ends normally, with a report that starts `FAILED:`, so you only see it if it notifies you.
 
-The grader session has your account's connectors. The grading subagents use this plugin's `cc-quality-grader` agent, which can call only Read, Write, Bash, ToolSearch and `list_events`, so transcript text can't reach the connectors. The daily run stops with `FAILED: setup` if that agent is missing, so keep the plugin current in the grader environment.
+The grader session has your account's connectors. The grading subagents use this plugin's `cc-quality-grader` agent, which can call only Read, Write, Bash, ToolSearch and `list_events`, so they can't call connector tools. Bash is not sandboxed: it can reach anything the grader environment's network allows, including the Supabase project with the secret key. That network is the real limit, so keep its allowed hosts to the Supabase host. The daily run stops with `FAILED: setup` if that agent is missing, so keep the plugin current in the grader environment.
 
 Extra words in the task's prompt:
 
@@ -76,7 +76,7 @@ Extra words in the task's prompt:
 
 Put them in the task's own prompt. Text you add when firing a task by hand arrives as a separate message after the run has started, so it doesn't change that run.
 
-Before their first real runs, try `SMOKE` with `DRY RUN` on the daily task, and `DRY RUN` on the weekly task.
+Before their first real runs, try `SMOKE` with `DRY RUN` on the daily task, and `DRY RUN` on the weekly task. Run `SMOKE` on the daily task again after each plugin upgrade that changes `agents/`.
 
 ### Marking proposals
 
