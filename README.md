@@ -66,7 +66,9 @@ Setup:
 
    Each prompt starts with `cc-quality daily grade run.` or `cc-quality weekly improve run.`, and says: this message is the trigger text, and earlier runs in the conversation are history only. Pull or clone the default branch of this repo into a temporary directory, follow the prompt file from that clone, and send the final summary with PushNotification. Tasks that send into an existing session can't turn on run notifications. A run that fails still ends normally, with a report that starts `FAILED:`, so you only see it if it notifies you.
 
-The grader session has your account's connectors. The grading subagents use this plugin's `cc-quality-grader` agent, which can call only Read, Write, Bash, ToolSearch and `list_events`, so they can't call connector tools. Bash is not sandboxed: it can reach anything the grader environment's network allows, including the Supabase project with the secret key. That network is the real limit, so keep its allowed hosts to the Supabase host. The daily run stops with `FAILED: setup` if that agent is missing, so keep the plugin current in the grader environment.
+The grader session has your account's connectors. The grading subagents use this plugin's `cc-quality-grader` agent, which can call only Read, Write, Bash, ToolSearch and `list_events`, so they can't call connector tools. Bash is not sandboxed: it can reach anything the grader environment's network allows, including the Supabase project with the secret key. That network is the real limit, so keep its allowed hosts to the Supabase host. The daily run stops with `FAILED: setup` if that agent is missing.
+
+The grader session reuses its first setup each time it resumes, so its setup script doesn't run again and the plugin never updates by itself. After each plugin upgrade, ask the grader session to run `claude plugin marketplace update cc-token-dashboard` and then `claude plugin update cc-token-dashboard@cc-token-dashboard`. The new version loads the next time the session starts Claude Code, normally at the next run.
 
 Extra words in the task's prompt:
 
