@@ -83,6 +83,16 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out)["events"], 0)
 
+    def test_page_without_data_is_empty(self):
+        # list_events with kinds omits "data" when the filter leaves a page empty
+        with tempfile.TemporaryDirectory() as t:
+            p = pathlib.Path(t) / "p.txt"
+            p.write_text(json.dumps({"ccr": {"has_more": True, "first_id": "a", "last_id": "b"}}))
+            rc, out, _ = run_cli("meta", str(p))
+            self.assertEqual((rc, json.loads(out)["events"], json.loads(out)["first_id"]), (0, 0, "a"))
+            rc, out, _ = run_cli("stats", P1, str(p))
+        self.assertEqual((rc, json.loads(out)["events"]), (0, N_PAGE1))
+
     def test_meta_and_trace_cli(self):
         rc, out, _ = run_cli("meta", P1)
         self.assertEqual((rc, json.loads(out)["session"]), (0, "cli-uuid-1"))

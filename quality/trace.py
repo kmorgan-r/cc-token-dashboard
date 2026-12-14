@@ -17,7 +17,10 @@ def load(path):
         s = f.read()
     m = re.search(r'(\{"ccr".*\})', s, re.S) or re.search(r"(\{.*\})", s, re.S)
     d = json.loads(m.group(1))
-    return d.get("ccr", d)
+    d = d.get("ccr", d)
+    if "data" not in d and "has_more" in d:  # kinds filter left this page empty
+        d["data"] = []
+    return d
 
 
 def cut(x, n):
